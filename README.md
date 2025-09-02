@@ -6,6 +6,5 @@ This project provides a comprehensive solution aiming to quantify gait primarily
 View **HARDWARE.md** and **SOFTWARE.md** for specific details on the implementation.
 ___
 ## Structure ##
-├── HARDWARE.MD             # Hardware description
-├── SOFTWARE.MD             # Software description
+├── src             # Hardware description
 └── README.md
