@@ -16,6 +16,12 @@ FSR_Gait_Analysis/
 │   ├── SOFTWARE.md               # Software documentation            
 └── README.md                     # This file
 ```
-
 ## Setup ##
-Details on how to implement the project 
+Explain basic repo setup. eg. clone repo
+
+## Usage ##
+Explain how to train the model.
+
+## Requirements ##
+ - Python ≥ 3.10
+eg pandas numpy scikti
