@@ -17,3 +17,6 @@ FSR_Gait_Analysis/
 │   ├── SOFTWARE.md               # Software documentation            
 └── README.md                     # This file
 ```
+
+## Setup ##
+Details on how to implement the project 
