@@ -10,8 +10,7 @@ View **HARDWARE.md** and **SOFTWARE.md** for specific details on the implementat
 ```
 FSR_Gait_Analysis/
 ├── src/                          # Source code
-│   ├── __.py                     # 
-│   ├── __.py                     # 
+│   ├── main.py                   # Main Python script
 ├── docs/.                        # Documentation
 │   ├── HARDWARE.md.              # Hardware documentation
 │   ├── SOFTWARE.md               # Software documentation            
