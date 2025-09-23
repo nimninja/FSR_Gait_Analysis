@@ -1,38 +1,34 @@
-import pandas as pd
-import numpy as np
 import os
+import pandas as pd
 
-X = []
-y = []
 def data_to_df():
-
     X = []
     y = []
-    for f in os.listdir(r"C:\Users\nimay\FSR_Gait_Analysis\sortedgaitdata\Control"):
-        with open(os.path.join(r"C:\Users\nimay\FSR_Gait_Analysis\sortedgaitdata\Control", f), "r", encoding="utf-8") as file:
-            contents = file.read()
-            X.append(contents)
-            y.append("Control")
 
-    # PD HY 2.0
-    for f in os.listdir(r"C:\Users\nimay\FSR_Gait_Analysis\sortedgaitdata\PD\HY_2.0"):
-        with open(os.path.join(r"C:\Users\nimay\FSR_Gait_Analysis\sortedgaitdata\PD\HY_2.0", f), "r", encoding="utf-8") as file:
-            contents = file.read()
-            X.append(contents)
-            y.append("PD")
+    # Map folders to labels
+    folders = {
+        r"C:\Users\nimay\FSR_Gait_Analysis\sortedgaitdata\Control": "Control",
+        r"C:\Users\nimay\FSR_Gait_Analysis\sortedgaitdata\PD\HY_2.0": "PD",
+        r"C:\Users\nimay\FSR_Gait_Analysis\sortedgaitdata\PD\HY_2.5": "PD",
+        r"C:\Users\nimay\FSR_Gait_Analysis\sortedgaitdata\PD\HY_3.0": "PD"
+    }
 
-    # PD HY 2.5
-    for f in os.listdir(r"C:\Users\nimay\FSR_Gait_Analysis\sortedgaitdata\PD\HY_2.5"):
-        with open(os.path.join(r"C:\Users\nimay\FSR_Gait_Analysis\sortedgaitdata\PD\HY_2.5", f), "r", encoding="utf-8") as file:
-            contents = file.read()
-            X.append(contents)
-            y.append("PD")
+    for folder, label in folders.items():
+        for f in os.listdir(folder):
+            file_path = os.path.join(folder, f)
+            try:
+                # Read each file as tab-separated values
+                df = pd.read_csv(file_path, sep='\t', header=None)
 
-    # PD HY 3.0
-    for f in os.listdir(r"C:\Users\nimay\FSR_Gait_Analysis\sortedgaitdata\PD\HY_3.0"):
-        with open(os.path.join(r"C:\Users\nimay\FSR_Gait_Analysis\sortedgaitdata\PD\HY_3.0", f), "r", encoding="utf-8") as file:
-            contents = file.read()
-            X.append(contents)
-            y.append("PD")
+                # Compute mean for each column (assumes 18 columns per sample)
+                means = df.mean().values  # numpy array of shape (18,)
+                X.append(means)
+                y.append(label)
+            except Exception as e:
+                print(f"Skipping {file_path} due to error: {e}")
 
-    return X, y
+    # Convert to DataFrame and Series
+    X_df = pd.DataFrame(X, columns=[f"col{i+1}" for i in range(19)])
+    y_series = pd.Series(y)
+
+    return X_df, y_series
