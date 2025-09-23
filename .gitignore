@@ -2,6 +2,7 @@
 __pycache__/
 *.py[codz]
 *$py.class
+demographics.txt
 
 # C extensions
 *.so
@@ -82,6 +83,7 @@ target/
 profile_default/
 ipython_config.py
 .idea/
+sortedgaitdata/
 
 # pyenv
 #   For a library or package, you might want to ignore these files since the code is
