@@ -1,4 +1,5 @@
 from df import data_to_df
+from dfwwingtime import data_to_df_left_cv
 from sklearn.model_selection import train_test_split
 from sklearn.naive_bayes import GaussianNB
 from sklearn.ensemble import RandomForestClassifier
@@ -20,6 +21,10 @@ X, y = data_to_df()
 
 X = pd.DataFrame(X)
 y = pd.Series(y)
+
+
+df = X.copy()
+df['label'] = y
 
 
 print(X.describe())
