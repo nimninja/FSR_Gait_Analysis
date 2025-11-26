@@ -1,130 +1,94 @@
-import os
 import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
 from scipy.signal import find_peaks
+import os
 
-def swing_time_pct(file_path, min_delay=0.5):
+def compute_swing_pct(file_path, min_delay=0):
     try:
         df = pd.read_csv(file_path, sep=r"\s+", header=None)
     except Exception as e:
         print(f"Error reading {file_path}: {e}")
-        return None, None, None, None, None, None
+        return None
 
     time = df.iloc[:, 0] * 1.0
-    L1 = df.iloc[:, 1]   # Left Heel
-    L8 = df.iloc[:, 8]   # Left Toe
-    R1 = df.iloc[:, 9]   # Right Heel
-    R8 = df.iloc[:, 16]  # Right Toe
+    L1 = df.iloc[:, 1]  # Left Heel
+    L8 = df.iloc[:, 8]  # Left Toe
 
-    # Detect heel strikes
     left_peaks, _ = find_peaks(L1, height=100, distance=50)
-    right_peaks, _ = find_peaks(R1, height=100, distance=50)
-
-    total_strides = min(len(left_peaks), len(right_peaks)) - 1
+    total_strides = len(left_peaks) - 1
     if total_strides < 2:
-        return None, None, None, None, None, None
+        return None
 
     swing_time_pct_list = []
-    left_peak_forces = []
-    right_peak_forces = []
-    stride_times = []
-    discarded_strides = 0  # <== NEW
 
     for i in range(total_strides):
-        # Left stride
-        start, end = left_peaks[i], left_peaks[i+1]
+        start, end = left_peaks[i], left_peaks[i + 1]
         segment_time = time[start:end]
         segment_L8 = L8.iloc[start:end]
-        segment_L1 = L1.iloc[start:end]
-
-        stride_time = time[left_peaks[i+1]] - time[left_peaks[i]]
-        stride_times.append(stride_time)
+        stride_time = time[left_peaks[i + 1]] - time[left_peaks[i]]
 
         valid_mask = segment_time >= (time[left_peaks[i]] + min_delay)
         zeros = segment_L8[valid_mask & (segment_L8 == 0)].index.tolist()
 
         if zeros:
             zero_idx = zeros[0]
-            swing_time = time[left_peaks[i+1]] - time[zero_idx]
+            swing_time = time[left_peaks[i + 1]] - time[zero_idx]
             swing_pct = swing_time / stride_time
-            if 0.30 <= swing_pct <= 0.50:
-                swing_time_pct_list.append(swing_pct)
-            else:
-                discarded_strides += 1  # <== count discarded stride
-        else:
-            discarded_strides += 1
+            swing_time_pct_list.append(swing_pct)  # No filter
 
-        left_peak_forces.append(np.max(segment_L1))
+    if len(swing_time_pct_list) == 0:
+        return None
 
-        # Right stride
-        start_r, end_r = right_peaks[i], right_peaks[i+1]
-        segment_R1 = R1.iloc[start_r:end_r]
-        right_peak_forces.append(np.max(segment_R1))
-
-    if len(swing_time_pct_list) < 3 or len(stride_times) < 3:
-        return None, None, None, None, None, None
-
-    # Stats
-    swing_pct_array = np.array(swing_time_pct_list) * 100
-    mean_swing = np.mean(swing_pct_array)
-    cv_swing = (np.std(swing_pct_array) / mean_swing) * 100
-
-    left_peak_forces = np.array(left_peak_forces)
-    force_variability = (np.std(left_peak_forces) / np.mean(left_peak_forces)) * 100
-
-    left_mean = np.mean(left_peak_forces)
-    right_mean = np.mean(np.array(right_peak_forces))
-    asymmetry_index = np.abs(left_mean - right_mean) / (0.5 * (left_mean + right_mean)) * 100
-
-    mean_stride_time = np.mean(stride_times)
-
-    return cv_swing, mean_swing, force_variability, asymmetry_index, mean_stride_time, discarded_strides
+    mean_swing_pct = np.mean(swing_time_pct_list) * 100
+    return mean_swing_pct
 
 
-# === Loop through folder structure ===
-base_path = r"C:\Users\nimay\FSR_Gait_Analysis\sortedgaitdata"
-data = []
+# Loop through all files
+base_dir = "sortedgaitdata"
+results = {}
 
-for label in ["Control", "PD"]:
-    label_path = os.path.join(base_path, label)
-    if label == "PD":
-        for subfolder in os.listdir(label_path):
-            sub_path = os.path.join(label_path, subfolder)
-            if os.path.isdir(sub_path):
-                for file in os.listdir(sub_path):
-                    if file.endswith(".txt"):
-                        file_path = os.path.join(sub_path, file)
-                        cv, mean, fv, ai, stride, disc = swing_time_pct(file_path)
-                        if cv is not None:
-                            data.append([cv, mean, fv, ai, stride, disc, "PD"])
+for group in os.listdir(base_dir):
+    group_path = os.path.join(base_dir, group)
+    if not os.path.isdir(group_path):
+        continue
+
+    results[group] = []
+
+    # For PD, loop through HY subfolders
+    if group == "PD":
+        for hy_sub in os.listdir(group_path):
+            sub_path = os.path.join(group_path, hy_sub)
+            for file in os.listdir(sub_path):
+                if file.endswith(".txt"):
+                    file_path = os.path.join(sub_path, file)
+                    mean_swing = compute_swing_pct(file_path)
+                    if mean_swing is not None:
+                        results[group].append(mean_swing)
     else:
-        for file in os.listdir(label_path):
+        # Control folder
+        for file in os.listdir(group_path):
             if file.endswith(".txt"):
-                file_path = os.path.join(label_path, file)
-                cv, mean, fv, ai, stride, disc = swing_time_pct(file_path)
-                if cv is not None:
-                    data.append([cv, mean, fv, ai, stride, disc, "Control"])
+                file_path = os.path.join(group_path, file)
+                mean_swing = compute_swing_pct(file_path)
+                if mean_swing is not None:
+                    results[group].append(mean_swing)
 
-# === Convert to DataFrame ===
-results = pd.DataFrame(data, columns=[
-    "CVSwing%", "MeanSwing%", "ForceVariability%", "AsymmetryIndex%", "MeanStrideTime(s)", "DiscardedStrides", "Label"
-])
-print(results.head())
+# Boxplot
+plt.figure(figsize=(8, 6))
+data_to_plot = [results[group] for group in results if results[group]]
+labels = [group for group in results if results[group]]
+plt.boxplot(data_to_plot, labels=labels)
+plt.ylabel("Average Swing Time (%)")
+plt.title("Swing Time % Distribution by Group (Boxplot)")
+plt.show()
 
-# === Visualization: X = Mean Stride Time, Marker size = Discarded Strides ===
-plt.figure(figsize=(10,6))
-for label in ["Control", "PD"]:
-    subset = results[results["Label"] == label]
-    plt.scatter(subset["MeanStrideTime(s)"], subset["CVSwing%"],
-                s=subset["DiscardedStrides"]*20,  # scale marker size for visibility
-                alpha=0.7,
-                label=label)
+# Bar graph with mean ± std
+means = [np.mean(results[group]) for group in results if results[group]]
+stds = [np.std(results[group]) for group in results if results[group]]
 
-plt.xlabel("Mean Stride Time (s)")
-plt.ylabel("CV of Swing (%)")
-plt.title("Gait Variability: Control vs PD (Marker size = Discarded Strides)")
-plt.legend()
-plt.grid(True)
-plt.tight_layout()
+plt.figure(figsize=(8, 6))
+plt.bar(labels, means, yerr=stds, capsize=5, color=['skyblue', 'salmon'])
+plt.ylabel("Average Swing Time (%)")
+plt.title("Swing Time % per Group (Mean ± SD)")
 plt.show()
