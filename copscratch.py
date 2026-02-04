@@ -3,6 +3,7 @@ import pandas as pd
 import matplotlib.pyplot as plt
 from scipy.spatial import ConvexHull
 from matplotlib.animation import FuncAnimation
+import streamlit as st
 
 l = [
     (-500, -800), (-700, -400), (-300, -400), (-700, 0),
@@ -28,7 +29,13 @@ def COP_16(df):
 
 
 def calculate_COP(file_path):
-    df = pd.read_csv(file_path, sep="\t", header=None)
+    df = pd.read_csv(file_path, sep=r"\s+", header=None)
+
+    # ---- DROP ROWS WHERE ALL 16 SENSORS ARE ZERO ----
+    sensor_cols = list(range(1, 17))  # columns 1–16
+    df = df.loc[(df[sensor_cols] != 0).any(axis=1)].reset_index(drop=True)
+
+
 
     for col in range(19, 26):
         df[col] = 0.0
@@ -50,6 +57,7 @@ def calculate_COP(file_path):
     dy = np.diff(df[24])
     df.loc[1:, 25] = np.sqrt(dx**2 + dy**2) / 0.01
     df.loc[0, 25] = 0
+    st.write(df)
 
     return df, None
 
@@ -87,7 +95,7 @@ def COP_features_foot(x, y, dt=0.01):
 # ---------------- LOAD DATA ----------------
 
 df1, _ = calculate_COP(
-    r"C:\Users\nimay\Downloads\walk3ankitpdimitation.txt"
+    r"C:\Users\nimay\Downloads\NIMAYWALK1_copy_preserved.txt"
 )
 
 df2, _ = calculate_COP(

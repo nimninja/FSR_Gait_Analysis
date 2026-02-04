@@ -47,9 +47,9 @@ X_full = X_df[features].values
 
 # ---------------- Model ----------------
 clf = XGBClassifier(
-    n_estimators=500,
-    max_depth=5,
-    learning_rate=0.1,
+    n_estimators=1000,
+    max_depth=20,
+    learning_rate=0.2,
     objective='multi:softmax',
     num_class=len(class_names),
     random_state=42,
@@ -90,3 +90,15 @@ plt.xlabel("Feature Importance")
 plt.title("XGBoost Feature Importance")
 plt.tight_layout()
 plt.show()
+
+scaler = StandardScaler()
+X_scaled = scaler.fit_transform(X_full)
+
+clf.fit(X_scaled, y)
+
+import joblib
+
+joblib.dump(clf, "pd_multiclass_xgb.pkl")
+joblib.dump(scaler, "scaler.pkl")
+joblib.dump(class_names, "class_namesxgb.pkl")
+

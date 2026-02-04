@@ -1,13 +1,11 @@
-import pandas as pd
+import csv
 
-# Load the tab-separated file
-file_path = r"C:\Users\nimay\Downloads\REALANKITWALK2.txt"  # replace with your file path
-df = pd.read_csv(file_path, sep="\t", header=None)
+input_tsv = r"C:\Users\nimay\Downloads\Copy of NIMAYWALK1 - NIMAYWALK1 (2).tsv"
+output_txt = "orrewrutput.txt"
 
-# Sum columns 2-9 (index 1-8) and 10-17 (index 9-16)
-df['sum_2_9'] = df.iloc[:, 1:9].sum(axis=1)
-df['sum_10_17'] = df.iloc[:, 9:17].sum(axis=1)
+with open(input_tsv, "r", newline="", encoding="utf-8") as tsv_file, \
+     open(output_txt, "w", encoding="utf-8") as txt_file:
 
-# Save to a new file
-df.to_csv(r"C:\Users\nimay\Downloads\walk2ankit.txt", sep="\t", index=False, header=False)
-print("Done! New file with sums saved as 'output_file.txt'")
+    reader = csv.reader(tsv_file, delimiter="\t")
+    for row in reader:
+        txt_file.write("\t".join(row) + "\n")
