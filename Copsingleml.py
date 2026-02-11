@@ -95,10 +95,11 @@ scaler = StandardScaler()
 X_scaled = scaler.fit_transform(X_full)
 
 clf.fit(X_scaled, y)
-
+"""
 import joblib
 
 joblib.dump(clf, "pd_multiclass_xgb.pkl")
 joblib.dump(scaler, "scaler.pkl")
 joblib.dump(class_names, "class_namesxgb.pkl")
+"""
 
