@@ -37,20 +37,34 @@ y = np.array(y)
 
 # ---------------- Feature Selection ----------------
 features = [
-    "mean_x",
-    "mean_y",
-    "std_x",
-    "std_y",
-    "range_x",
-    "range_y",
-    "rms_x",
-    "rms_y",
-    "path_length",
-    "mean_velocity",
-    "std_velocity",
-    "max_velocity",
-    "jerk_mean",
-    "jerk_std"
+    # Position - X
+    "x_mean",
+    "x_std",
+    "x_max",
+
+    # Position - Y
+    "y_mean",
+    "y_std",
+    "y_min",
+    "y_max",
+    "y_range",
+    "y_rms",
+
+    # Velocity (magnitude)
+    "velocity_mean",
+    "velocity_std",
+    "velocity_max",
+
+    # Acceleration (magnitude)
+    "acceleration_mean",
+    "acceleration_std",
+    "acceleration_min",
+    "acceleration_max",
+
+    # Jerk (magnitude)
+    "jerk_std",
+    "jerk_min",
+    "jerk_max",
 ]
 
 X_full = X_df[features].values

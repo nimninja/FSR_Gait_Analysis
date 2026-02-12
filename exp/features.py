@@ -61,35 +61,58 @@ def calculate_COP(file_path):
 
     return df, None
 
+def compute_stats(signal, name):
+    """Return standardized statistics for a signal."""
+    signal = np.array(signal)
+
+    return {
+        f"{name}_mean": np.mean(signal),
+        f"{name}_std": np.std(signal),
+        f"{name}_min": np.min(signal),
+        f"{name}_max": np.max(signal),
+        f"{name}_range": np.ptp(signal),
+        f"{name}_rms": np.sqrt(np.mean(signal ** 2)),
+    }
+
 
 def COP_features_foot(x, y, dt=0.01):
     x = np.array(x)
     y = np.array(y)
 
+    features = {}
+
+    # ---------------- POSITION ----------------
+    features.update(compute_stats(x, "x"))
+    features.update(compute_stats(y, "y"))
+
+    # ---------------- VELOCITY ----------------
     dx = np.diff(x)
     dy = np.diff(y)
-    v = np.sqrt(dx**2 + dy**2) / dt
+    vx = dx / dt
+    vy = dy / dt
+    v = np.sqrt(vx ** 2 + vy ** 2)
 
-    ax = np.diff(dx)
-    ay = np.diff(dy)
-    jerk = np.sqrt(ax**2 + ay**2) / (dt**2)
+    features.update(compute_stats(v, "velocity"))
 
-    return {
-        "mean_x": np.mean(x),
-        "mean_y": np.mean(y),
-        "std_x": np.std(x),
-        "std_y": np.std(y),
-        "range_x": np.ptp(x),
-        "range_y": np.ptp(y),
-        "rms_x": np.sqrt(np.mean(x**2)),
-        "rms_y": np.sqrt(np.mean(y**2)),
-        "path_length": np.sum(v) * dt,
-        "mean_velocity": np.mean(v),
-        "std_velocity": np.std(v),
-        "max_velocity": np.max(v),
-        "jerk_mean": np.mean(jerk),
-        "jerk_std": np.std(jerk),
-    }
+    # ---------------- ACCELERATION ----------------
+    dvx = np.diff(vx)
+    dvy = np.diff(vy)
+    ax = dvx / dt
+    ay = dvy / dt
+    a = np.sqrt(ax ** 2 + ay ** 2)
+
+    features.update(compute_stats(a, "acceleration"))
+
+    # ---------------- JERK ----------------
+    dax = np.diff(ax)
+    day = np.diff(ay)
+    jx = dax / dt
+    jy = day / dt
+    j = np.sqrt(jx ** 2 + jy ** 2)
+
+    features.update(compute_stats(j, "jerk"))
+
+    return features
 
 
 # ---------------- LOAD DATA ----------------
