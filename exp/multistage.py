@@ -56,7 +56,7 @@ binary_clf_fs = ExtraTreesClassifier(n_estimators=500, max_depth=10, random_stat
 binary_clf_fs.fit(X_bin, y_binary)
 importances_bin = binary_clf_fs.feature_importances_
 
-top_n_bin = 18
+top_n_bin = 10
 binary_features = [all_features[i] for i in np.argsort(importances_bin)[-top_n_bin:][::-1]]
 print("Top binary features:", binary_features)
 
@@ -66,7 +66,7 @@ severity_clf_fs = RandomForestClassifier(n_estimators=500, max_depth=10, random_
 severity_clf_fs.fit(Xs_sev, y_sev)
 importances_sev = severity_clf_fs.feature_importances_
 
-top_n_sev = 13
+top_n_sev = 16
 severity_features = [all_features[i] for i in np.argsort(importances_sev)[-top_n_sev:][::-1]]
 print("Top severity features:", severity_features)
 
@@ -176,10 +176,10 @@ scaler_sev = StandardScaler()
 Xs_full = scaler_sev.fit_transform(X_sev_selected[y_binary == 1])
 severity_clf.fit(Xs_full, y[y_binary == 1])
 
-joblib.dump(binary_clf, "binary_pdsdf_model.pkl")
-joblib.dump(severity_clf, "severitysdf_pd_model.pkl")
-joblib.dump(scaler_bin, "scaler_bisdfnary.pkl")
-joblib.dump(scaler_sev, "scaler_sdfseverity.pkl")
-joblib.dump(class_names, "class_sdfnames.pkl")
+joblib.dump(binary_clf, "FINJbinary_pdsdf_model.pkl")
+joblib.dump(severity_clf, "FINseveritysdf_pd_model.pkl")
+joblib.dump(scaler_bin, "FINscaler_bisdfnary.pkl")
+joblib.dump(scaler_sev, "FINscaler_sdfseverity.pkl")
+joblib.dump(class_names, "FINclass_sdfnames.pkl")
 
 print("✅ Models and scalers saved successfully!")
