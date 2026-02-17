@@ -42,9 +42,9 @@ st.markdown("""
         font-size: 3.8rem;
         font-weight: 900;
         text-align: center;
-        color: #a78bfa;
+        color: #7eb8f7;
         letter-spacing: -1px;
-        text-shadow: 0 0 40px rgba(167,139,250,0.35);
+        text-shadow: 0 0 40px rgba(96,165,250,0.35);
         margin-bottom: 0.3rem;
     }
     .subtitle {
@@ -60,29 +60,29 @@ st.markdown("""
     .section-header {
         font-size: 1.4rem;
         font-weight: 700;
-        color: #a78bfa;
+        color: #60a5fa;
         margin: 1.5rem 0 1rem 0;
-        border-bottom: 2px solid #3b3b5c;
+        border-bottom: 2px solid #1e3a5f;
         padding-bottom: 0.4rem;
     }
 
     /* ── Metric cards ── */
     div[data-testid="stMetric"] {
-        background: #1a1a2e !important;
+        background: #0f1b2d !important;
         border-radius: 16px;
         padding: 1.2rem 1.5rem !important;
         box-shadow: 0 4px 20px rgba(0,0,0,0.5);
-        border-top: 3px solid #7c3aed;
+        border-top: 3px solid #1d4ed8;
         transition: transform 0.2s ease;
     }
     div[data-testid="stMetric"]:hover {
         transform: translateY(-3px);
-        box-shadow: 0 8px 28px rgba(124,58,237,0.3);
+        box-shadow: 0 8px 28px rgba(29,78,216,0.3);
     }
     div[data-testid="stMetricValue"] {
         font-size: 2rem !important;
         font-weight: 800 !important;
-        color: #a78bfa !important;
+        color: #60a5fa !important;
     }
     div[data-testid="stMetricLabel"] {
         font-size: 0.82rem !important;
@@ -97,23 +97,23 @@ st.markdown("""
 
     /* ── Buttons ── */
     .stButton > button {
-        background: linear-gradient(135deg, #7c3aed 0%, #4f46e5 100%);
+        background: linear-gradient(135deg, #1d4ed8 0%, #1e40af 100%);
         color: white;
         font-weight: 700;
         border-radius: 12px;
         padding: 0.75rem 2.5rem;
         border: none;
-        box-shadow: 0 4px 18px rgba(124,58,237,0.5);
+        box-shadow: 0 4px 18px rgba(29,78,216,0.5);
         transition: all 0.25s ease;
         font-size: 1.05rem;
     }
     .stButton > button:hover {
         transform: translateY(-3px);
-        box-shadow: 0 8px 24px rgba(124,58,237,0.65);
+        box-shadow: 0 8px 24px rgba(29,78,216,0.65);
     }
     .stButton > button:active { transform: translateY(0px); }
 
-    /* ── Radio — outer label (the "Choose Input Method:" text) ── */
+    /* ── Radio — outer label ── */
     .stRadio > label,
     .stRadio > label p {
         color: #e2e8f0 !important;
@@ -122,10 +122,10 @@ st.markdown("""
     }
     /* ── Radio — pill container ── */
     div[role="radiogroup"] {
-        background: #1a1a2e !important;
+        background: #0f1b2d !important;
         padding: 0.9rem 1.4rem;
         border-radius: 14px;
-        border: 1px solid #2d2d4e;
+        border: 1px solid #1e3a5f;
         box-shadow: 0 3px 12px rgba(0,0,0,0.4);
         gap: 0.5rem;
     }
@@ -133,22 +133,22 @@ st.markdown("""
     div[role="radiogroup"] label,
     div[role="radiogroup"] label p,
     div[role="radiogroup"] label span {
-        color: #c4b5fd !important;
+        color: #93c5fd !important;
         font-weight: 600 !important;
         font-size: 1rem !important;
     }
 
     /* ── File uploader ── */
     .stFileUploader, [data-testid="stFileUploader"] {
-        background: #1a1a2e !important;
+        background: #0f1b2d !important;
         padding: 1.5rem;
         border-radius: 14px;
-        border: 1px dashed #3b3b5c !important;
+        border: 1px dashed #1e3a5f !important;
     }
     [data-testid="stFileUploader"] label,
     [data-testid="stFileUploader"] p,
     [data-testid="stFileUploader"] span {
-        color: #c4b5fd !important;
+        color: #93c5fd !important;
     }
 
     /* ── Slider ── */
@@ -158,55 +158,52 @@ st.markdown("""
 
     /* ── Form card ── */
     div[data-testid="stForm"] {
-        background: #1a1a2e !important;
+        background: #0f1b2d !important;
         border-radius: 18px;
         padding: 2rem !important;
         box-shadow: 0 6px 30px rgba(0,0,0,0.5);
-        border: 1px solid #2d2d4e;
+        border: 1px solid #1e3a5f;
     }
-    /* Form input labels */
     div[data-testid="stForm"] label,
-    div[data-testid="stForm"] label p { color: #c4b5fd !important; font-weight: 600 !important; }
-    /* Text / number inputs */
+    div[data-testid="stForm"] label p { color: #93c5fd !important; font-weight: 600 !important; }
     .stTextInput input, .stNumberInput input {
         background: #0e0e0e !important;
         color: #e2e8f0 !important;
-        border: 1.5px solid #3b3b5c !important;
+        border: 1.5px solid #1e3a5f !important;
         border-radius: 10px !important;
     }
     .stTextInput input:focus, .stNumberInput input:focus {
-        border-color: #7c3aed !important;
-        box-shadow: 0 0 0 3px rgba(124,58,237,0.25) !important;
+        border-color: #1d4ed8 !important;
+        box-shadow: 0 0 0 3px rgba(29,78,216,0.25) !important;
     }
-    /* Selectbox */
     .stSelectbox > div > div {
         background: #0e0e0e !important;
         color: #e2e8f0 !important;
-        border: 1.5px solid #3b3b5c !important;
+        border: 1.5px solid #1e3a5f !important;
         border-radius: 10px !important;
     }
 
     /* ── Chart containers ── */
     div[data-testid="stPlotlyChart"] {
-        background: #1a1a2e;
+        background: #0f1b2d;
         border-radius: 16px;
         padding: 0.5rem;
         box-shadow: 0 4px 20px rgba(0,0,0,0.4);
-        border: 1px solid #2d2d4e;
+        border: 1px solid #1e3a5f;
     }
 
     /* ── Alerts / info ── */
     .stAlert {
         border-radius: 12px !important;
         border: none !important;
-        background: #1a1a2e !important;
+        background: #0f1b2d !important;
     }
     .stAlert p { color: #e2e8f0 !important; }
 
     /* ── Tabs ── */
     [data-testid="stTabs"] > div:first-child {
         background: transparent !important;
-        border-bottom: 1px solid #2d2d4e !important;
+        border-bottom: 1px solid #1e3a5f !important;
     }
     button[data-baseweb="tab"] {
         font-weight: 700 !important;
@@ -215,12 +212,12 @@ st.markdown("""
         background: transparent !important;
     }
     button[data-baseweb="tab"][aria-selected="true"] {
-        color: #a78bfa !important;
-        border-bottom: 3px solid #7c3aed !important;
+        color: #60a5fa !important;
+        border-bottom: 3px solid #1d4ed8 !important;
     }
 
     /* ── Dividers ── */
-    hr { border-color: #2d2d4e !important; }
+    hr { border-color: #1e3a5f !important; }
 
     /* ── Dataframe ── */
     div[data-testid="stDataFrame"] { border-radius: 10px; overflow: hidden; }
@@ -369,11 +366,11 @@ def save_patient_session(patient_info, results, mode):
 # ================== SHARED CHART HELPERS ==============
 # ======================================================
 _DARK_BG       = '#0e0e0e'
-_CARD_BG       = '#1a1a2e'
-_GRID_COLOR    = 'rgba(167,139,250,0.1)'
-_ZERO_COLOR    = 'rgba(167,139,250,0.25)'
-_AXIS_COLOR    = '#9ca3af'
-_TITLE_COLOR   = '#c4b5fd'
+_CARD_BG       = '#0f1b2d'
+_GRID_COLOR    = 'rgba(96,165,250,0.1)'
+_ZERO_COLOR    = 'rgba(96,165,250,0.2)'
+_AXIS_COLOR    = '#94a3b8'
+_TITLE_COLOR   = '#93c5fd'
 
 
 def _dark_layout(**extra):
@@ -443,8 +440,8 @@ def make_velocity_figure(velocities):
         y=velocities,
         mode='lines',
         fill='tozeroy',
-        fillcolor='rgba(124,58,237,0.15)',
-        line=dict(color='#a78bfa', width=2),
+        fillcolor='rgba(29,78,216,0.18)',
+        line=dict(color='#60a5fa', width=2),
         name='Velocity'
     ))
     fig.update_layout(
@@ -594,13 +591,27 @@ with tab2:
                 timestamps = df_long.index.tolist()
 
                 def add_med_shading(fig, timestamps, med_states):
-                    for i in range(1, len(med_states)):
-                        if med_states[i] != med_states[i - 1]:
-                            fig.add_vrect(
-                                x0=timestamps[i - 1], x1=timestamps[i],
-                                fillcolor="green" if med_states[i] == "ON" else "red",
-                                opacity=0.15, layer="below", line_width=0
-                            )
+                    if len(timestamps) < 2:
+                        return fig
+                    for i in range(len(timestamps)):
+                        # Region spans from midpoint to previous session to midpoint to next session
+                        # so each point "owns" the area around it with no gaps/overlaps
+                        t = timestamps[i]
+                        if i == 0:
+                            x0 = t - (timestamps[1] - timestamps[0]) / 2
+                        else:
+                            x0 = t - (t - timestamps[i - 1]) / 2
+
+                        if i == len(timestamps) - 1:
+                            x1 = t + (timestamps[-1] - timestamps[-2]) / 2
+                        else:
+                            x1 = t + (timestamps[i + 1] - t) / 2
+
+                        fig.add_vrect(
+                            x0=x0, x1=x1,
+                            fillcolor="green" if med_states[i] == "ON" else "red",
+                            opacity=0.12, layer="below", line_width=0
+                        )
                     return fig
 
                 def make_feature_chart(feature_col, label, color, y_format=None):
