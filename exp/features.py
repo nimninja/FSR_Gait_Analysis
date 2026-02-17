@@ -114,45 +114,55 @@ def COP_features_foot(x, y, dt=0.01):
 
     return features
 
-
 # ---------------- LOAD DATA ----------------
-
+# best control:
 df1, _ = calculate_COP(
-    r"C:\Users\nimay\Downloads\NIMAYWALK1_copy_preserved.txt"
+    r"C:\Users\nimay\FSR_Gait_Analysis\ANKITWALK1 (2).txt"
 )
-
 df2, _ = calculate_COP(
-    r"C:\Users\nimay\Downloads\walk1ankitcontrol.txt"
+    r"C:\Users\nimay\FSR_Gait_Analysis\sortedgaitdata\HY_2.5\JuPt28_02.txt"
+)
+df3, _ = calculate_COP(
+    r"C:\Users\nimay\FSR_Gait_Analysis\sortedgaitdata\HY_3.0\JuPt18_01.txt"
 )
 
-# ---------------- COP ANIMATION ----------------
+# ---------------- COP STATIC PLOT (3 GROUPS) ----------------
+fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(18, 6))  # 3 plots side by side
 
-fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 6))
-
+# Group 1
+ax1.plot(df1[23], df1[24], lw=2)
 ax1.set_xlim(-700, 700)
 ax1.set_ylim(-800, 800)
 ax1.set_title('Control')
 ax1.set_xlabel('COP X')
 ax1.set_ylabel('COP Y')
+ax1.set_aspect('equal')
+ax1.grid(True)
 
+# Group 2
+ax2.plot(df2[23], df2[24], lw=2, color='orange')
 ax2.set_xlim(-700, 700)
 ax2.set_ylim(-800, 800)
-ax2.set_title('HY 3.0')
+ax2.set_title('HY 2.5')
 ax2.set_xlabel('COP X')
 ax2.set_ylabel('COP Y')
+ax2.set_aspect('equal')
+ax2.grid(True)
 
-line1, = ax1.plot([], [], lw=2)
-line2, = ax2.plot([], [], lw=2, color='orange')
-
-def animate(i):
-    line1.set_data(df1[23][:i], df1[24][:i])
-    line2.set_data(df2[23][:i], df2[24][:i])
-    return line1, line2
-
-anim = FuncAnimation(fig, animate, frames=len(df1), interval=20, blit=True)
+# Group 3
+ax3.plot(df3[23], df3[24], lw=2, color='green')
+ax3.set_xlim(-700, 700)
+ax3.set_ylim(-800, 800)
+ax3.set_title('HY 3.0')
+ax3.set_xlabel('COP X')
+ax3.set_ylabel('COP Y')
+ax3.set_aspect('equal')
+ax3.grid(True)
 
 plt.tight_layout()
 plt.show()
+
+
 
 # ---------------- VELOCITY PLOTS (STACKED) ----------------
 
