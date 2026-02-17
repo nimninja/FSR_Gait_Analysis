@@ -9,18 +9,14 @@ from MONGODBGET import get_database
 from copscratch import calculate_COP, COP_features_foot
 import datetime
 
-# ======================================================
-# ================== STREAMLIT SETUP ===================
-# ======================================================
+
 st.set_page_config(
     page_title="GaitSense",
     layout="wide",
     initial_sidebar_state="collapsed"
 )
 
-# ======================================================
-# ================== CUSTOM CSS ========================
-# ======================================================
+
 st.markdown("""
     <style>
     /* ── Global dark background ── */
@@ -232,7 +228,7 @@ st.markdown("""
 # ======================================================
 # ================== HEADER ===========================
 # ======================================================
-st.markdown('<h1 class="main-title">⚡ GaitSense</h1>', unsafe_allow_html=True)
+st.markdown('<h1 class="main-title">GaitSense</h1>', unsafe_allow_html=True)
 st.markdown('<p class="subtitle">AI-Powered Gait Analysis & Parkinson\'s Detection</p>', unsafe_allow_html=True)
 
 # ======================================================
@@ -307,8 +303,14 @@ def collect_live_gait_data(duration=20):
     return pd.DataFrame(data), cop_x, cop_y, velocities
 
 # ======================================================
-# ================== ML PIPELINE =======================
+# ================== MODEL ACCURACIES ==================
 # ======================================================
+# Set these to your validation-set accuracies (0.0 → 1.0).
+# These are the M1_acc and M2_acc weights in the ensemble formula.
+BINARY_MODEL_ACCURACY = 0.85   # binary logistic/SVM accuracy
+XGB_MODEL_ACCURACY    = 0.88   # XGBoost multiclass accuracy
+
+
 def run_pd_inference(df):
     feats = COP_features_foot(df[23], df[24])
     feats_df = pd.DataFrame([feats])
@@ -325,18 +327,49 @@ def run_pd_inference(df):
     severity_features = ['mean_y','range_y','rms_x','max_velocity','jerk_std']
     features_xgb = ['std_x','std_y','path_length','mean_velocity','std_velocity','jerk_std','mean_y','range_y','rms_x','max_velocity']
 
+    # ── Model 1: Binary classifier → PD probability (D1) ──────────────────
     Xb = scaler_bin.transform(feats_df[binary_features])
-    pd_prob = binary_clf.predict_proba(Xb)[0,1]
-    severity = None
-    if pd_prob >= 0.5:
-        Xs = scaler_sev.transform(feats_df[severity_features])
-        sev_idx = severity_clf.predict(Xs)[0]
-        severity = class_names_sev[sev_idx]
+    pd_prob = binary_clf.predict_proba(Xb)[0, 1]          # D1
+
+    # ── Model 2: XGBoost → convert to PD probability (D2) ─────────────────
     Xx = scaler_xgb.transform(feats_df[features_xgb])
     probs = clf_xgb.predict_proba(Xx)[0]
     pred_idx = probs.argmax()
-    return {"pd_prob": pd_prob, "binary_label": "Control" if pd_prob<0.5 else "PD",
-            "severity": severity, "xgb_label": class_names_xgb[pred_idx], "xgb_conf": probs[pred_idx], **feats}
+    xgb_label = class_names_xgb[pred_idx]
+    xgb_conf  = probs[pred_idx]
+
+    # D2 = confidence if XGBoost predicts PD, else (1 - confidence)
+    xgb_pd_prob = float(xgb_conf) if xgb_label != "Control" else float(1.0 - xgb_conf)
+
+    # ── Ensemble: weighted by (accuracy + per-sample confidence) ──────────
+    M1_w = BINARY_MODEL_ACCURACY + float(pd_prob)
+    M2_w = XGB_MODEL_ACCURACY    + float(xgb_conf)
+
+    blended_prob  = (M1_w * pd_prob + M2_w * xgb_pd_prob) / (M1_w + M2_w)
+    blended_label = "PD" if blended_prob >= 0.5 else "Control"
+
+    # ── Severity: only run if ensemble says PD, always None if Control ─────
+    severity = None
+    if blended_label == "PD":
+        Xs = scaler_sev.transform(feats_df[severity_features])
+        sev_idx = severity_clf.predict(Xs)[0]
+        severity = class_names_sev[sev_idx]
+
+    return {
+        # Individual model outputs
+        "pd_prob":       pd_prob,
+        "binary_label":  "Control" if pd_prob < 0.5 else "PD",
+        "severity":      severity,
+        "xgb_label":     xgb_label,
+        "xgb_conf":      xgb_conf,
+        "xgb_pd_prob":   xgb_pd_prob,
+        # Ensemble outputs
+        "blended_prob":  blended_prob,
+        "blended_label": blended_label,
+        "M1_weight":     M1_w,
+        "M2_weight":     M2_w,
+        **feats
+    }
 
 # ======================================================
 # ================== HELPER FUNCTION ==================
@@ -357,10 +390,10 @@ def save_patient_session(patient_info, results, mode):
     if patient_doc is None:
         new_patient = {**patient_info, "sessions":[session_record]}
         collection_name.insert_one(new_patient)
-        st.success("✅ New patient added and session recorded.")
+        st.success("New patient added and session recorded.")
     else:
         collection_name.update_one({"_id":patient_doc["_id"]}, {"$push":{"sessions":session_record}})
-        st.success("✅ Session recorded for existing patient.")
+        st.success("Session recorded for existing patient.")
 
 # ======================================================
 # ================== SHARED CHART HELPERS ==============
@@ -458,22 +491,51 @@ def make_velocity_figure(velocities):
 
 
 def render_results_section(results):
-    """Render the ML inference results block."""
+    """Render the ML inference results block with ensemble score."""
     st.markdown('<p class="section-header">ML Inference Results</p>', unsafe_allow_html=True)
 
-    # Colour-coded PD probability badge via metric delta trick
-    prob_pct = results['pd_prob'] * 100
-    label = results['binary_label']
-    severity = results['severity'] if results['severity'] else "N/A"
-    xgb_str = f"{results['xgb_label']} ({results['xgb_conf']*100:.1f}%)"
+    blended_pct = results['blended_prob'] * 100
+    is_pd       = results['blended_label'] == "PD"
+    severity    = results['severity'] if results['severity'] else "N/A"
 
-    col1, col2, col3, col4 = st.columns(4)
-    col1.metric("🧠 PD Probability",   f"{prob_pct:.1f}%",
-                delta="High risk" if prob_pct >= 50 else "Low risk",
-                delta_color="inverse" if prob_pct >= 50 else "normal")
-    col2.metric("🏷️ Binary Label",     label)
-    col3.metric("📊 Severity",         severity)
-    col4.metric("🤖 XGBoost Label",    xgb_str)
+    # ── Row 1: Ensemble result — the headline number ──────────────────────
+    st.markdown("##### Ensemble Prediction")
+    c1, c2, c3 = st.columns([1.2, 1, 1])
+    c1.metric(
+        "Blended PD Probability",
+        f"{blended_pct:.1f}%",
+        delta="High risk" if is_pd else "Low risk",
+        delta_color="inverse" if is_pd else "normal"
+    )
+    c2.metric("Ensemble Label", results['blended_label'])
+    c3.metric("Severity",       severity)
+
+    # ── Formula breakdown ─────────────────────────────────────────────────
+    m1w = results['M1_weight']
+    m2w = results['M2_weight']
+    total_w = m1w + m2w
+    with st.expander("Show ensemble weight breakdown", expanded=False):
+        st.markdown(
+            f"""
+            | | Binary Model | XGBoost |
+            |---|---|---|
+            | **PD Probability** | {results['pd_prob']*100:.1f}% | {results['xgb_pd_prob']*100:.1f}% |
+            | **Accuracy (fixed)** | {BINARY_MODEL_ACCURACY*100:.0f}% | {XGB_MODEL_ACCURACY*100:.0f}% |
+            | **Confidence (this sample)** | {results['pd_prob']*100:.1f}% | {results['xgb_conf']*100:.1f}% |
+            | **Total weight** | {m1w:.3f} ({m1w/total_w*100:.1f}%) | {m2w:.3f} ({m2w/total_w*100:.1f}%) |
+
+            **Formula:** `({m1w:.3f} × {results['pd_prob']*100:.1f}% + {m2w:.3f} × {results['xgb_pd_prob']*100:.1f}%) / {total_w:.3f} = {blended_pct:.1f}%`
+            """
+        )
+
+    # ── Row 2: Individual model outputs ───────────────────────────────────
+    st.markdown("##### Individual Models")
+    col1, col2, col3 = st.columns(3)
+    col1.metric("Binary Model",    f"{results['pd_prob']*100:.1f}%",
+                delta=results['binary_label'])
+    col2.metric("XGBoost Label",   f"{results['xgb_label']}",
+                delta=f"{results['xgb_conf']*100:.1f}% confidence")
+    col3.metric("XGBoost PD Prob", f"{results['xgb_pd_prob']*100:.1f}%")
 
 
 def render_patient_form(form_key):
@@ -490,7 +552,7 @@ def render_patient_form(form_key):
             weight           = st.number_input("Weight (kg)", min_value=0.0, step=0.1)
             medication_state = st.selectbox("Medication State", ["ON","OFF"], index=0)
 
-        submitted = st.form_submit_button("💾  Save Session", use_container_width=True)
+        submitted = st.form_submit_button("Save Session", use_container_width=True)
 
     patient_info = {
         "patient_name": name.strip(), "age": age, "gender": gender,
@@ -502,7 +564,7 @@ def render_patient_form(form_key):
 # ======================================================
 # ================== TABS =============================
 # ======================================================
-tab1, tab2 = st.tabs(["🦶  Gait Analysis", "📈  Patient Tracking"])
+tab1, tab2 = st.tabs(["Gait Analysis", "Patient Tracking"])
 
 # ---------------- TAB 1: GAIT ANALYSIS ----------------
 with tab1:
@@ -513,7 +575,7 @@ with tab1:
         uploaded_file = st.file_uploader("Upload gait .txt file", type=["txt"])
 
         if uploaded_file:
-            with st.spinner("⚙️  Analysing gait data…"):
+            with st.spinner("Analysing gait data..."):
                 df, _ = calculate_COP(uploaded_file)
                 results = run_pd_inference(df)
 
@@ -535,19 +597,19 @@ with tab1:
 
     # ── LIVE MODE ─────────────────────────────────────────────
     if mode == "Live sensor collection":
-        duration = st.slider("⏱  Collection duration (seconds)", 5, 180, 30)
+        duration = st.slider("Collection duration (seconds)", 5, 180, 30)
 
         col_btn, _ = st.columns([1, 3])
         with col_btn:
-            start_live = st.button("▶  Start Live Collection", type="primary", use_container_width=True)
+            start_live = st.button("Start Live Collection", type="primary", use_container_width=True)
 
         if start_live:
-            with st.spinner(f"🔴  Recording for {duration} seconds…"):
+            with st.spinner(f"Recording for {duration} seconds..."):
                 raw_df, cop_x, cop_y, velocities = collect_live_gait_data(duration)
                 df, _ = calculate_COP(raw_df)
                 results = run_pd_inference(df)
 
-            st.success("✅  Collection complete!")
+            st.success("Collection complete!")
 
             st.markdown('<p class="section-header">Gait Visualisation</p>', unsafe_allow_html=True)
             col1, col2 = st.columns(2, gap="large")
@@ -642,10 +704,53 @@ with tab2:
                 # SECTION 1: PD Classification
                 st.markdown('<p class="section-header">PD Classification</p>', unsafe_allow_html=True)
 
-                fig = make_feature_chart("pd_prob", "PD Probability", "#FF4B4B", ".0%")
+                # Primary: blended ensemble probability
+                fig = make_feature_chart("blended_prob", "Blended Ensemble Probability", "#60a5fa", ".0%")
                 if fig:
-                    fig.add_hline(y=0.5, line_dash="dash", line_color="gray",
-                                  annotation_text="Decision threshold", annotation_position="top left")
+                    fig.add_hline(y=0.5, line_dash="dash", line_color="#f87171",
+                                  annotation_text="Decision threshold (0.5)",
+                                  annotation_position="top left",
+                                  annotation_font_color="#f87171")
+                    st.plotly_chart(fig, use_container_width=True)
+
+                # Secondary: individual model probabilities overlaid
+                if "pd_prob" in df_long.columns and "xgb_pd_prob" in df_long.columns:
+                    fig = go.Figure()
+                    fig.add_trace(go.Scatter(
+                        x=timestamps,
+                        y=pd.to_numeric(df_long["pd_prob"], errors="coerce"),
+                        mode='lines+markers', name='Binary Model',
+                        line=dict(color='#34d399', width=2, dash='dot'),
+                        marker=dict(size=6)
+                    ))
+                    fig.add_trace(go.Scatter(
+                        x=timestamps,
+                        y=pd.to_numeric(df_long["xgb_pd_prob"], errors="coerce"),
+                        mode='lines+markers', name='XGBoost',
+                        line=dict(color='#fb923c', width=2, dash='dot'),
+                        marker=dict(size=6)
+                    ))
+                    fig.add_trace(go.Scatter(
+                        x=timestamps,
+                        y=pd.to_numeric(df_long["blended_prob"], errors="coerce"),
+                        mode='lines+markers', name='Ensemble (blended)',
+                        line=dict(color='#60a5fa', width=3),
+                        marker=dict(size=8)
+                    ))
+                    fig.add_hline(y=0.5, line_dash="dash", line_color="#f87171", opacity=0.6)
+                    add_med_shading(fig, timestamps, med_states)
+                    fig.update_layout(
+                        yaxis_title="PD Probability",
+                        xaxis_title="Session",
+                        height=320,
+                        margin=dict(t=30, b=30, l=40, r=20),
+                        legend=dict(orientation="h", y=-0.25, font=dict(color=_AXIS_COLOR)),
+                        paper_bgcolor=_CARD_BG,
+                        plot_bgcolor=_CARD_BG,
+                        font=dict(color=_AXIS_COLOR),
+                    )
+                    fig.update_yaxes(tickformat=".0%", gridcolor=_GRID_COLOR, color=_AXIS_COLOR)
+                    fig.update_xaxes(gridcolor=_GRID_COLOR, color=_AXIS_COLOR)
                     st.plotly_chart(fig, use_container_width=True)
 
                 if "xgb_label" in df_long.columns:
@@ -657,18 +762,22 @@ with tab2:
                         mode='lines+markers',
                         text=df_long["xgb_label"],
                         hovertemplate="%{text}<extra></extra>",
-                        line=dict(color="#667eea", width=2),
+                        line=dict(color='#60a5fa', width=2),
                         marker=dict(size=8)
                     ))
                     add_med_shading(fig, timestamps, med_states)
                     fig.update_layout(
                         yaxis=dict(tickvals=list(label_map.values()), ticktext=list(label_map.keys()), title="XGBoost Label"),
                         xaxis_title="Session",
-                        template="plotly_white",
+                        paper_bgcolor=_CARD_BG,
+                        plot_bgcolor=_CARD_BG,
+                        font=dict(color=_AXIS_COLOR),
                         height=280,
                         margin=dict(t=30, b=30, l=80, r=20),
                         showlegend=False
                     )
+                    fig.update_xaxes(gridcolor=_GRID_COLOR, color=_AXIS_COLOR)
+                    fig.update_yaxes(gridcolor=_GRID_COLOR, color=_AXIS_COLOR)
                     st.plotly_chart(fig, use_container_width=True)
 
                 # SECTION 2: COP Spatial Features
@@ -719,7 +828,7 @@ with tab2:
                     if fig:
                         st.plotly_chart(fig, use_container_width=True)
 
-                st.info("🟢 Green shading = transition TO medication ON  |  🔴 Red shading = transition TO medication OFF")
+                st.info("Green shading = medication ON  |  Red shading = medication OFF")
 
                 with st.expander("View All Sessions (raw data)"):
                     display_cols = [c for c in df_long.reset_index().columns if c not in ("_id", "sessions")]
