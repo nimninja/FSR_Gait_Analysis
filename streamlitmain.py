@@ -23,28 +23,220 @@ st.set_page_config(
 # ======================================================
 st.markdown("""
     <style>
-    .main { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); padding: 2rem; }
-    .main-title { font-size: 3.5rem; font-weight: 800; text-align: center; color: white; text-shadow: 2px 2px 4px rgba(0,0,0,0.3); margin-bottom: 0.5rem; }
-    .subtitle { text-align: center; color: #e0e0e0; font-size: 1.3rem; margin-bottom: 2rem; }
-    .section-header { font-size: 1.8rem; font-weight: 700; color: #667eea; margin-bottom: 1.5rem; border-bottom: 3px solid #667eea; padding-bottom: 0.5rem; }
-    div[data-testid="stMetricValue"] { font-size: 2.5rem; font-weight: 700; color: #667eea; }
-    .stButton>button { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; font-weight: 700; border-radius: 12px; padding: 0.75rem 2.5rem; border: none; box-shadow: 0 4px 8px rgba(0,0,0,0.25); transition: all 0.3s ease; font-size: 1.1rem; }
-    .stButton>button:hover { transform: translateY(-3px); box-shadow: 0 6px 12px rgba(0,0,0,0.35); }
-    div[role="radiogroup"] { background: white; padding: 1.2rem; border-radius: 12px; box-shadow: 0 3px 6px rgba(0,0,0,0.15); }
-    div[role="radiogroup"] label { color: #333 !important; font-weight: 600 !important; font-size: 1.1rem !important; }
-    .stRadio > label { color: white !important; font-weight: 700 !important; font-size: 1.2rem !important; }
-    .stFileUploader { background: white; padding: 1.5rem; border-radius: 12px; box-shadow: 0 3px 6px rgba(0,0,0,0.15); }
-    div[data-testid="stDataFrame"] { border-radius: 8px; overflow: hidden; }
-    .stAlert { border-radius: 10px; border: none; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
-    #MainMenu {visibility: hidden;} footer {visibility: hidden;} header {visibility: hidden;}
+    /* ── Global dark background ── */
+    html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"] {
+        background-color: #0e0e0e !important;
+    }
+    .main, section.main > div {
+        background-color: #0e0e0e !important;
+        padding: 2rem;
+        min-height: 100vh;
+    }
+    /* kill any white block-level wrappers */
+    [data-testid="block-container"] {
+        background-color: #0e0e0e !important;
+    }
+
+    /* ── Header ── */
+    .main-title {
+        font-size: 3.8rem;
+        font-weight: 900;
+        text-align: center;
+        color: #a78bfa;
+        letter-spacing: -1px;
+        text-shadow: 0 0 40px rgba(167,139,250,0.35);
+        margin-bottom: 0.3rem;
+    }
+    .subtitle {
+        text-align: center;
+        color: rgba(200,200,220,0.75);
+        font-size: 1.1rem;
+        letter-spacing: 3px;
+        text-transform: uppercase;
+        margin-bottom: 2.5rem;
+    }
+
+    /* ── Section headers ── */
+    .section-header {
+        font-size: 1.4rem;
+        font-weight: 700;
+        color: #a78bfa;
+        margin: 1.5rem 0 1rem 0;
+        border-bottom: 2px solid #3b3b5c;
+        padding-bottom: 0.4rem;
+    }
+
+    /* ── Metric cards ── */
+    div[data-testid="stMetric"] {
+        background: #1a1a2e !important;
+        border-radius: 16px;
+        padding: 1.2rem 1.5rem !important;
+        box-shadow: 0 4px 20px rgba(0,0,0,0.5);
+        border-top: 3px solid #7c3aed;
+        transition: transform 0.2s ease;
+    }
+    div[data-testid="stMetric"]:hover {
+        transform: translateY(-3px);
+        box-shadow: 0 8px 28px rgba(124,58,237,0.3);
+    }
+    div[data-testid="stMetricValue"] {
+        font-size: 2rem !important;
+        font-weight: 800 !important;
+        color: #a78bfa !important;
+    }
+    div[data-testid="stMetricLabel"] {
+        font-size: 0.82rem !important;
+        font-weight: 600 !important;
+        color: #9ca3af !important;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+    }
+    /* delta text */
+    div[data-testid="stMetricDelta"] svg { display: none; }
+    div[data-testid="stMetricDelta"] { font-size: 0.8rem !important; }
+
+    /* ── Buttons ── */
+    .stButton > button {
+        background: linear-gradient(135deg, #7c3aed 0%, #4f46e5 100%);
+        color: white;
+        font-weight: 700;
+        border-radius: 12px;
+        padding: 0.75rem 2.5rem;
+        border: none;
+        box-shadow: 0 4px 18px rgba(124,58,237,0.5);
+        transition: all 0.25s ease;
+        font-size: 1.05rem;
+    }
+    .stButton > button:hover {
+        transform: translateY(-3px);
+        box-shadow: 0 8px 24px rgba(124,58,237,0.65);
+    }
+    .stButton > button:active { transform: translateY(0px); }
+
+    /* ── Radio — outer label (the "Choose Input Method:" text) ── */
+    .stRadio > label,
+    .stRadio > label p {
+        color: #e2e8f0 !important;
+        font-weight: 700 !important;
+        font-size: 1.1rem !important;
+    }
+    /* ── Radio — pill container ── */
+    div[role="radiogroup"] {
+        background: #1a1a2e !important;
+        padding: 0.9rem 1.4rem;
+        border-radius: 14px;
+        border: 1px solid #2d2d4e;
+        box-shadow: 0 3px 12px rgba(0,0,0,0.4);
+        gap: 0.5rem;
+    }
+    /* ── Radio — individual option labels ── */
+    div[role="radiogroup"] label,
+    div[role="radiogroup"] label p,
+    div[role="radiogroup"] label span {
+        color: #c4b5fd !important;
+        font-weight: 600 !important;
+        font-size: 1rem !important;
+    }
+
+    /* ── File uploader ── */
+    .stFileUploader, [data-testid="stFileUploader"] {
+        background: #1a1a2e !important;
+        padding: 1.5rem;
+        border-radius: 14px;
+        border: 1px dashed #3b3b5c !important;
+    }
+    [data-testid="stFileUploader"] label,
+    [data-testid="stFileUploader"] p,
+    [data-testid="stFileUploader"] span {
+        color: #c4b5fd !important;
+    }
+
+    /* ── Slider ── */
+    .stSlider > label, .stSlider > label p { color: #e2e8f0 !important; }
+    .stSlider [data-testid="stTickBarMin"],
+    .stSlider [data-testid="stTickBarMax"] { color: #9ca3af !important; }
+
+    /* ── Form card ── */
+    div[data-testid="stForm"] {
+        background: #1a1a2e !important;
+        border-radius: 18px;
+        padding: 2rem !important;
+        box-shadow: 0 6px 30px rgba(0,0,0,0.5);
+        border: 1px solid #2d2d4e;
+    }
+    /* Form input labels */
+    div[data-testid="stForm"] label,
+    div[data-testid="stForm"] label p { color: #c4b5fd !important; font-weight: 600 !important; }
+    /* Text / number inputs */
+    .stTextInput input, .stNumberInput input {
+        background: #0e0e0e !important;
+        color: #e2e8f0 !important;
+        border: 1.5px solid #3b3b5c !important;
+        border-radius: 10px !important;
+    }
+    .stTextInput input:focus, .stNumberInput input:focus {
+        border-color: #7c3aed !important;
+        box-shadow: 0 0 0 3px rgba(124,58,237,0.25) !important;
+    }
+    /* Selectbox */
+    .stSelectbox > div > div {
+        background: #0e0e0e !important;
+        color: #e2e8f0 !important;
+        border: 1.5px solid #3b3b5c !important;
+        border-radius: 10px !important;
+    }
+
+    /* ── Chart containers ── */
+    div[data-testid="stPlotlyChart"] {
+        background: #1a1a2e;
+        border-radius: 16px;
+        padding: 0.5rem;
+        box-shadow: 0 4px 20px rgba(0,0,0,0.4);
+        border: 1px solid #2d2d4e;
+    }
+
+    /* ── Alerts / info ── */
+    .stAlert {
+        border-radius: 12px !important;
+        border: none !important;
+        background: #1a1a2e !important;
+    }
+    .stAlert p { color: #e2e8f0 !important; }
+
+    /* ── Tabs ── */
+    [data-testid="stTabs"] > div:first-child {
+        background: transparent !important;
+        border-bottom: 1px solid #2d2d4e !important;
+    }
+    button[data-baseweb="tab"] {
+        font-weight: 700 !important;
+        font-size: 1rem !important;
+        color: #9ca3af !important;
+        background: transparent !important;
+    }
+    button[data-baseweb="tab"][aria-selected="true"] {
+        color: #a78bfa !important;
+        border-bottom: 3px solid #7c3aed !important;
+    }
+
+    /* ── Dividers ── */
+    hr { border-color: #2d2d4e !important; }
+
+    /* ── Dataframe ── */
+    div[data-testid="stDataFrame"] { border-radius: 10px; overflow: hidden; }
+
+    /* ── Hide streamlit chrome ── */
+    #MainMenu {visibility: hidden;}
+    footer {visibility: hidden;}
+    header {visibility: hidden;}
     </style>
 """, unsafe_allow_html=True)
 
 # ======================================================
 # ================== HEADER ===========================
 # ======================================================
-st.markdown('<h1 class="main-title">GaitSense</h1>', unsafe_allow_html=True)
-st.markdown('<p class="subtitle">AI-Powered Gait Analysis</p>', unsafe_allow_html=True)
+st.markdown('<h1 class="main-title">⚡ GaitSense</h1>', unsafe_allow_html=True)
+st.markdown('<p class="subtitle">AI-Powered Gait Analysis & Parkinson\'s Detection</p>', unsafe_allow_html=True)
 
 # ======================================================
 # ================== CONSTANTS =========================
@@ -168,118 +360,215 @@ def save_patient_session(patient_info, results, mode):
     if patient_doc is None:
         new_patient = {**patient_info, "sessions":[session_record]}
         collection_name.insert_one(new_patient)
-        st.success("New patient added and session recorded.")
+        st.success("✅ New patient added and session recorded.")
     else:
         collection_name.update_one({"_id":patient_doc["_id"]}, {"$push":{"sessions":session_record}})
-        st.success("Session recorded for existing patient.")
+        st.success("✅ Session recorded for existing patient.")
+
+# ======================================================
+# ================== SHARED CHART HELPERS ==============
+# ======================================================
+_DARK_BG       = '#0e0e0e'
+_CARD_BG       = '#1a1a2e'
+_GRID_COLOR    = 'rgba(167,139,250,0.1)'
+_ZERO_COLOR    = 'rgba(167,139,250,0.25)'
+_AXIS_COLOR    = '#9ca3af'
+_TITLE_COLOR   = '#c4b5fd'
+
+
+def _dark_layout(**extra):
+    base = dict(
+        paper_bgcolor=_CARD_BG,
+        plot_bgcolor=_CARD_BG,
+        font=dict(color=_AXIS_COLOR),
+        margin=dict(t=50, b=60, l=50, r=20),
+    )
+    base.update(extra)
+    return base
+
+
+def make_cop_figure(x_vals, y_vals):
+    """Styled COP trajectory figure — dark theme."""
+    fig = go.Figure()
+    # Glow trail
+    fig.add_trace(go.Scatter(
+        x=x_vals, y=y_vals,
+        mode='lines',
+        line=dict(color='rgba(255,75,75,0.18)', width=8),
+        showlegend=False, hoverinfo='skip'
+    ))
+    # Main line
+    fig.add_trace(go.Scatter(
+        x=x_vals, y=y_vals,
+        mode='lines',
+        line=dict(color='#f87171', width=2),
+        name='COP Path'
+    ))
+    # Start marker
+    fig.add_trace(go.Scatter(
+        x=[x_vals[0]], y=[y_vals[0]],
+        mode='markers',
+        marker=dict(color='#34d399', size=12, symbol='circle',
+                    line=dict(color='#0e0e0e', width=2)),
+        name='Start'
+    ))
+    # End marker
+    fig.add_trace(go.Scatter(
+        x=[x_vals[-1]], y=[y_vals[-1]],
+        mode='markers',
+        marker=dict(color='#f87171', size=12, symbol='square',
+                    line=dict(color='#0e0e0e', width=2)),
+        name='End'
+    ))
+    fig.update_layout(
+        title=dict(text="COP Trajectory", font=dict(size=15, color=_TITLE_COLOR), x=0.5),
+        xaxis_title="COP X (mm)",
+        yaxis_title="COP Y (mm)",
+        height=420,
+        legend=dict(orientation="h", y=-0.18, font=dict(color=_AXIS_COLOR)),
+        yaxis=dict(scaleanchor="x", scaleratio=1),
+        **_dark_layout()
+    )
+    fig.update_xaxes(showgrid=True, gridcolor=_GRID_COLOR, zeroline=True,
+                     zerolinecolor=_ZERO_COLOR, color=_AXIS_COLOR)
+    fig.update_yaxes(showgrid=True, gridcolor=_GRID_COLOR, zeroline=True,
+                     zerolinecolor=_ZERO_COLOR, color=_AXIS_COLOR)
+    return fig
+
+
+def make_velocity_figure(velocities):
+    """Styled COP velocity figure — dark theme."""
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(
+        y=velocities,
+        mode='lines',
+        fill='tozeroy',
+        fillcolor='rgba(124,58,237,0.15)',
+        line=dict(color='#a78bfa', width=2),
+        name='Velocity'
+    ))
+    fig.update_layout(
+        title=dict(text="COP Velocity Over Time", font=dict(size=15, color=_TITLE_COLOR), x=0.5),
+        xaxis_title="Sample",
+        yaxis_title="Velocity (mm/s)",
+        height=420,
+        showlegend=False,
+        **_dark_layout()
+    )
+    fig.update_xaxes(showgrid=True, gridcolor=_GRID_COLOR, color=_AXIS_COLOR)
+    fig.update_yaxes(showgrid=True, gridcolor=_GRID_COLOR, color=_AXIS_COLOR)
+    return fig
+
+
+def render_results_section(results):
+    """Render the ML inference results block."""
+    st.markdown('<p class="section-header">ML Inference Results</p>', unsafe_allow_html=True)
+
+    # Colour-coded PD probability badge via metric delta trick
+    prob_pct = results['pd_prob'] * 100
+    label = results['binary_label']
+    severity = results['severity'] if results['severity'] else "N/A"
+    xgb_str = f"{results['xgb_label']} ({results['xgb_conf']*100:.1f}%)"
+
+    col1, col2, col3, col4 = st.columns(4)
+    col1.metric("🧠 PD Probability",   f"{prob_pct:.1f}%",
+                delta="High risk" if prob_pct >= 50 else "Low risk",
+                delta_color="inverse" if prob_pct >= 50 else "normal")
+    col2.metric("🏷️ Binary Label",     label)
+    col3.metric("📊 Severity",         severity)
+    col4.metric("🤖 XGBoost Label",    xgb_str)
+
+
+def render_patient_form(form_key):
+    """Render the patient information form and return (submitted, patient_info)."""
+    st.markdown('<p class="section-header">Patient Information</p>', unsafe_allow_html=True)
+    with st.form(form_key):
+        col_a, col_b = st.columns(2)
+        with col_a:
+            name   = st.text_input("Patient Name", placeholder="Doe, John")
+            age    = st.number_input("Age", min_value=0, max_value=120, step=1)
+            gender = st.selectbox("Gender", ["Male","Female","Other"])
+        with col_b:
+            ethnicity        = st.selectbox("Ethnicity", ["African American","Asian","Caucasian","Native American","Hispanic","White","Other"])
+            weight           = st.number_input("Weight (kg)", min_value=0.0, step=0.1)
+            medication_state = st.selectbox("Medication State", ["ON","OFF"], index=0)
+
+        submitted = st.form_submit_button("💾  Save Session", use_container_width=True)
+
+    patient_info = {
+        "patient_name": name.strip(), "age": age, "gender": gender,
+        "ethnicity": ethnicity, "weight_kg": weight, "medication_state": medication_state
+    }
+    return submitted, patient_info
+
 
 # ======================================================
 # ================== TABS =============================
 # ======================================================
-tab1, tab2 = st.tabs(["Gait Analysis", "Patient Tracking"])
+tab1, tab2 = st.tabs(["🦶  Gait Analysis", "📈  Patient Tracking"])
 
 # ---------------- TAB 1: GAIT ANALYSIS ----------------
 with tab1:
     mode = st.radio("**Choose Input Method:**", ["Upload gait file", "Live sensor collection"], horizontal=True)
 
+    # ── UPLOAD MODE ──────────────────────────────────────────
     if mode == "Upload gait file":
         uploaded_file = st.file_uploader("Upload gait .txt file", type=["txt"])
+
         if uploaded_file:
-            with st.spinner("Processing"):
+            with st.spinner("⚙️  Analysing gait data…"):
                 df, _ = calculate_COP(uploaded_file)
                 results = run_pd_inference(df)
 
-                # COP & Velocity plots
-                col1, col2 = st.columns(2)
-                with col1:
-                    fig = go.Figure()
-                    fig.add_trace(go.Scatter(x=df[23].values, y=df[24].values,
-                                             mode='lines', line=dict(color='#FF4B4B', width=2)))
-                    fig.update_layout(
-                        xaxis_title="COP X", yaxis_title="COP Y",
-                        height=400, showlegend=False,
-                        template="plotly_white",
-                        yaxis=dict(scaleanchor="x", scaleratio=1)
-                    )
-                    st.plotly_chart(fig, use_container_width=True)
-                with col2:
-                    vel_df = pd.DataFrame({'Sample': range(len(df[25])), 'Velocity': df[25].values})
-                    st.line_chart(vel_df.set_index('Sample'))
-
-                # ML Results
-                st.markdown("---")
-                st.markdown('<p class="section-header">ML Inference Results</p>', unsafe_allow_html=True)
-                col1, col2, col3, col4 = st.columns(4)
-                col1.metric("PD Probability", f"{results['pd_prob'] * 100:.1f} %")
-                col2.metric("Binary Label", results['binary_label'])
-                col3.metric("Severity", results['severity'] if results['severity'] else "N/A")
-                col4.metric("XGBoost Label", f"{results['xgb_label']} ({results['xgb_conf'] * 100:.1f}%)")
-
-            # Patient Info Form
-            st.markdown("---")
-            st.markdown('<p class="section-header">Patient Information</p>', unsafe_allow_html=True)
-            with st.form("patient_form_file"):
-                name = st.text_input("Patient Name (Tab1)", placeholder="Doe, John")
-                age = st.number_input("Age", min_value=0, max_value=120, step=1)
-                gender = st.selectbox("Gender", ["Male","Female","Other"])
-                ethnicity = st.selectbox("Ethnicity", ["African American","Asian","Caucasian","Native American","Hispanic","White","Other"])
-                weight = st.number_input("Weight (kg)", min_value=0.0, step=0.1)
-                medication_state = st.selectbox("Medication State", ["ON","OFF"], index=0)
-                submitted = st.form_submit_button("Submit")
-            if submitted and name.strip():
-                patient_info = {"patient_name": name.strip(),"age":age,"gender":gender,
-                                "ethnicity":ethnicity,"weight_kg":weight,"medication_state":medication_state}
-                save_patient_session(patient_info, results, mode)
-
-    if mode == "Live sensor collection":
-        duration = st.slider("⏱ Collection duration (seconds)", 5, 180, 30)
-        if st.button("Start Live Collection", type="primary"):
-            raw_df, cop_x, cop_y, velocities = collect_live_gait_data(duration)
-            df, _ = calculate_COP(raw_df)
-            results = run_pd_inference(df)
-            st.success("**Collection complete!**")
-
-            col1, col2 = st.columns(2)
+            st.markdown('<p class="section-header">Gait Visualisation</p>', unsafe_allow_html=True)
+            col1, col2 = st.columns(2, gap="large")
             with col1:
-                fig = go.Figure()
-                fig.add_trace(go.Scatter(x=cop_x, y=cop_y, mode='lines', line=dict(color='#FF4B4B', width=2)))
-                fig.update_layout(
-                    xaxis_title="COP X", yaxis_title="COP Y",
-                    height=400, showlegend=False,
-                    template="plotly_white",
-                    yaxis=dict(scaleanchor="x", scaleratio=1)
-                )
+                fig = make_cop_figure(df[23].values.tolist(), df[24].values.tolist())
                 st.plotly_chart(fig, use_container_width=True)
             with col2:
-                vel_df = pd.DataFrame({'Sample': range(len(velocities)), 'Velocity': velocities})
-                st.line_chart(vel_df.set_index('Sample'))
+                fig = make_velocity_figure(df[25].values.tolist())
+                st.plotly_chart(fig, use_container_width=True)
 
-            # ML Results
             st.markdown("---")
-            st.markdown('<p class="section-header">ML Inference Results</p>', unsafe_allow_html=True)
-            col1, col2, col3, col4 = st.columns(4)
-            col1.metric("PD Probability", f"{results['pd_prob'] * 100:.1f} %")
-            col2.metric("Binary Label", results['binary_label'])
-            col3.metric("Severity", results['severity'] if results['severity'] else "N/A")
-            col4.metric("XGBoost Label", f"{results['xgb_label']} ({results['xgb_conf'] * 100:.1f}%)")
-
-            # Patient Info Form
+            render_results_section(results)
             st.markdown("---")
-            st.markdown('<p class="section-header">Patient Information</p>', unsafe_allow_html=True)
-            with st.form("patient_form_live"):
-                name = st.text_input("Patient Name (Tab1)", placeholder="Doe, John")
-                age = st.number_input("Age", min_value=0, max_value=120, step=1)
-                gender = st.selectbox("Gender", ["Male","Female","Other"])
-                ethnicity = st.selectbox("Ethnicity", ["African American","Asian","Caucasian","Native American","Hispanic","White","Other"])
-                weight = st.number_input("Weight (kg)", min_value=0.0, step=0.1)
-                medication_state = st.selectbox("Medication State", ["ON","OFF"], index=0)
-                submitted = st.form_submit_button("Submit")
-            if submitted and name.strip():
-                patient_info = {"patient_name": name.strip(),"age":age,"gender":gender,
-                                "ethnicity":ethnicity,"weight_kg":weight,"medication_state":medication_state}
+            submitted, patient_info = render_patient_form("patient_form_file")
+            if submitted and patient_info["patient_name"]:
                 save_patient_session(patient_info, results, mode)
 
-# ---------------- TAB 2: PATIENT TRACKING ----------------
+    # ── LIVE MODE ─────────────────────────────────────────────
+    if mode == "Live sensor collection":
+        duration = st.slider("⏱  Collection duration (seconds)", 5, 180, 30)
+
+        col_btn, _ = st.columns([1, 3])
+        with col_btn:
+            start_live = st.button("▶  Start Live Collection", type="primary", use_container_width=True)
+
+        if start_live:
+            with st.spinner(f"🔴  Recording for {duration} seconds…"):
+                raw_df, cop_x, cop_y, velocities = collect_live_gait_data(duration)
+                df, _ = calculate_COP(raw_df)
+                results = run_pd_inference(df)
+
+            st.success("✅  Collection complete!")
+
+            st.markdown('<p class="section-header">Gait Visualisation</p>', unsafe_allow_html=True)
+            col1, col2 = st.columns(2, gap="large")
+            with col1:
+                fig = make_cop_figure(cop_x, cop_y)
+                st.plotly_chart(fig, use_container_width=True)
+            with col2:
+                fig = make_velocity_figure(velocities)
+                st.plotly_chart(fig, use_container_width=True)
+
+            st.markdown("---")
+            render_results_section(results)
+            st.markdown("---")
+            submitted, patient_info = render_patient_form("patient_form_live")
+            if submitted and patient_info["patient_name"]:
+                save_patient_session(patient_info, results, mode)
+
+
 # ---------------- TAB 2: PATIENT TRACKING ----------------
 with tab2:
     st.markdown('<p class="section-header">Track Patient Longitudinal Data</p>', unsafe_allow_html=True)
@@ -297,7 +586,6 @@ with tab2:
             if all_sessions:
                 all_sessions.sort(key=lambda s: s["timestamp"])
 
-                # ---- Build longitudinal DataFrame ----
                 df_long = pd.DataFrame(all_sessions)
                 df_long["Timestamp"] = pd.to_datetime(df_long["timestamp"])
                 df_long = df_long.set_index("Timestamp").sort_index()
@@ -305,7 +593,6 @@ with tab2:
                 med_states = df_long["medication_state"].tolist()
                 timestamps = df_long.index.tolist()
 
-                # ---- Helper: add medication shading to any figure ----
                 def add_med_shading(fig, timestamps, med_states):
                     for i in range(1, len(med_states)):
                         if med_states[i] != med_states[i - 1]:
@@ -316,7 +603,6 @@ with tab2:
                             )
                     return fig
 
-                # ---- Helper: single-feature line chart ----
                 def make_feature_chart(feature_col, label, color, y_format=None):
                     if feature_col not in df_long.columns:
                         return None
@@ -342,10 +628,7 @@ with tab2:
                         fig.update_yaxes(tickformat=y_format)
                     return fig
 
-
-                # ===================================================
                 # SECTION 1: PD Classification
-                # ===================================================
                 st.markdown('<p class="section-header">PD Classification</p>', unsafe_allow_html=True)
 
                 fig = make_feature_chart("pd_prob", "PD Probability", "#FF4B4B", ".0%")
@@ -354,7 +637,6 @@ with tab2:
                                   annotation_text="Decision threshold", annotation_position="top left")
                     st.plotly_chart(fig, use_container_width=True)
 
-                # XGBoost label timeline (categorical)
                 if "xgb_label" in df_long.columns:
                     label_map = {lbl: i for i, lbl in enumerate(df_long["xgb_label"].unique())}
                     fig = go.Figure()
@@ -369,11 +651,7 @@ with tab2:
                     ))
                     add_med_shading(fig, timestamps, med_states)
                     fig.update_layout(
-                        yaxis=dict(
-                            tickvals=list(label_map.values()),
-                            ticktext=list(label_map.keys()),
-                            title="XGBoost Label"
-                        ),
+                        yaxis=dict(tickvals=list(label_map.values()), ticktext=list(label_map.keys()), title="XGBoost Label"),
                         xaxis_title="Session",
                         template="plotly_white",
                         height=280,
@@ -382,11 +660,8 @@ with tab2:
                     )
                     st.plotly_chart(fig, use_container_width=True)
 
-                # ===================================================
                 # SECTION 2: COP Spatial Features
-                # ===================================================
                 st.markdown('<p class="section-header">Centre of Pressure — Spatial</p>', unsafe_allow_html=True)
-
                 col1, col2, col3 = st.columns(3)
                 spatial_features = [
                     ("std_x",   "COP Std X (mm)",    "#1f77b4"),
@@ -405,11 +680,8 @@ with tab2:
 
                 st.markdown("---")
 
-                # ===================================================
                 # SECTION 3: Gait Dynamics
-                # ===================================================
                 st.markdown('<p class="section-header">Gait Dynamics</p>', unsafe_allow_html=True)
-
                 col1, col2, col3 = st.columns(3)
                 dynamics_features = [
                     ("mean_velocity", "Mean COP Velocity (mm/s)", "#17becf"),
@@ -424,33 +696,22 @@ with tab2:
 
                 st.markdown("---")
 
-                # ===================================================
                 # SECTION 4: Movement Complexity
-                # ===================================================
                 st.markdown('<p class="section-header">Movement Complexity</p>', unsafe_allow_html=True)
-
                 col1, col2 = st.columns(2)
                 with col1:
                     fig = make_feature_chart("jerk_std", "Jerk Std Dev", "#FF4B4B")
                     if fig:
                         st.plotly_chart(fig, use_container_width=True)
                 with col2:
-                    # Weight over time if tracked
                     fig = make_feature_chart("weight_kg", "Body Weight (kg)", "#667eea")
                     if fig:
                         st.plotly_chart(fig, use_container_width=True)
 
-                # ===================================================
-                # LEGEND NOTE
-                # ===================================================
                 st.info("🟢 Green shading = transition TO medication ON  |  🔴 Red shading = transition TO medication OFF")
 
-                # ===================================================
-                # SECTION 5: Raw sessions table
-                # ===================================================
                 with st.expander("View All Sessions (raw data)"):
-                    display_cols = [c for c in df_long.reset_index().columns
-                                    if c not in ("_id", "sessions")]
+                    display_cols = [c for c in df_long.reset_index().columns if c not in ("_id", "sessions")]
                     st.dataframe(df_long.reset_index()[display_cols], use_container_width=True)
 
             else:
