@@ -8,7 +8,7 @@ data = []
 # ----------- Constants -----------
 V_IN = 3.3
 R_FIXED = 10000.0
-SERIAL_PORTS = ['COM11', 'COM14']   # LEFT, RIGHT
+SERIAL_PORTS = ['COM3', 'COM5']   # LEFT, RIGHT
 BAUD_RATE = 9600
 NUM_SENSORS = 8
 TARGET_DT = 0.01

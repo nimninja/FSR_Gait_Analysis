@@ -5,18 +5,23 @@ import joblib
 import time
 import serial
 import plotly.graph_objects as go
+from io import StringIO
 from MONGODBGET import get_database
 from copscratch import calculate_COP, COP_features_foot
 import datetime
 
-
+# ======================================================
+# ================== STREAMLIT SETUP ===================
+# ======================================================
 st.set_page_config(
     page_title="GaitSense",
     layout="wide",
     initial_sidebar_state="collapsed"
 )
 
-
+# ======================================================
+# ================== CUSTOM CSS ========================
+# ======================================================
 st.markdown("""
     <style>
     /* ── Global dark background ── */
@@ -237,7 +242,7 @@ st.markdown('<p class="subtitle">AI-Powered Gait Analysis & Parkinson\'s Detecti
 V_IN = 3.3
 R_FIXED = 10000.0
 BAUD_RATE = 9600
-SERIAL_PORT_LEFT = "COM4"
+SERIAL_PORT_LEFT = "COM3"
 SERIAL_PORT_RIGHT = "COM5"
 NUM_SENSORS = 8
 SORT_ORDER_LEFT = [4, 7, 5, 6, 2, 1, 3, 0]
@@ -247,6 +252,28 @@ l = [(-500, -800), (-700, -400), (-300, -400), (-700, 0), (-300, 0), (-700, 400)
 r = [(500, -800), (700, -400), (300, -400), (700, 0), (300, 0), (700, 400), (300, 400), (500, 800)]
 
 # ======================================================
+# ================== SHARED CHART HELPERS ==============
+# ======================================================
+_DARK_BG = '#0e0e0e'
+_CARD_BG = '#0f1b2d'
+_GRID_COLOR = 'rgba(96,165,250,0.1)'
+_ZERO_COLOR = 'rgba(96,165,250,0.2)'
+_AXIS_COLOR = '#94a3b8'
+_TITLE_COLOR = '#93c5fd'
+
+
+def _dark_layout(**extra):
+    base = dict(
+        paper_bgcolor=_CARD_BG,
+        plot_bgcolor=_CARD_BG,
+        font=dict(color=_AXIS_COLOR),
+        margin=dict(t=50, b=60, l=50, r=20),
+    )
+    base.update(extra)
+    return base
+
+
+# ======================================================
 # ================== CONVERSIONS =======================
 # ======================================================
 def analog_to_resistance(val):
@@ -254,12 +281,14 @@ def analog_to_resistance(val):
     v_out = val * V_IN / 4095.0
     return R_FIXED * (V_IN / v_out - 1)
 
+
 def resistance_to_force(res):
     if res <= 0 or res == float("inf"): return 0.0
     conductance = 1.0 / (res / 1000.0)
     slope = (50 - 10) / (0.25 - 0.05)
     intercept = 10 - slope * 0.05
     return max(0, slope * conductance + intercept) * 9.81
+
 
 # ======================================================
 # ================== LIVE DATA =========================
@@ -270,6 +299,9 @@ def collect_live_gait_data(duration=20):
     time.sleep(2)
     data, cop_x, cop_y, velocities = [], [], [], [0]
     start, t0 = time.perf_counter(), time.perf_counter()
+    last_ui_update = 0.0
+    UI_DT = 0.15  # Update UI every 150ms
+
     while time.perf_counter() - start < duration:
         try:
             line_left = ser_left.readline().decode().strip()
@@ -286,29 +318,92 @@ def collect_live_gait_data(duration=20):
                     sum_left, sum_right = sum(fl), sum(fr)
                     total_force = sum_left + sum_right
                     if total_force > 0:
-                        cop_x_val = sum(fl[i]*l[i][0] for i in range(8)) + sum(fr[i]*r[i][0] for i in range(8))
-                        cop_y_val = sum(fl[i]*l[i][1] for i in range(8)) + sum(fr[i]*r[i][1] for i in range(8))
+                        cop_x_val = sum(fl[i] * l[i][0] for i in range(8)) + sum(fr[i] * r[i][0] for i in range(8))
+                        cop_y_val = sum(fl[i] * l[i][1] for i in range(8)) + sum(fr[i] * r[i][1] for i in range(8))
                         cop_x_val /= total_force
                         cop_y_val /= total_force
                         cop_x.append(cop_x_val)
                         cop_y.append(cop_y_val)
                         if len(cop_x) > 1:
-                            dx, dy = cop_x[-1]-cop_x[-2], cop_y[-1]-cop_y[-2]
-                            v = np.sqrt(dx**2 + dy**2) / 0.01
+                            dx, dy = cop_x[-1] - cop_x[-2], cop_y[-1] - cop_y[-2]
+                            v = np.sqrt(dx ** 2 + dy ** 2) / 0.01
                             velocities.append(v)
-                        else: velocities.append(0)
-                    data.append([t]+fl+fr+[sum_left, sum_right])
-        except: continue
-    ser_left.close(); ser_right.close()
+                        else:
+                            velocities.append(0)
+                    data.append([t] + fl + fr + [sum_left, sum_right])
+
+                    # ---------- LIVE UI UPDATE ----------
+                    if t - last_ui_update >= UI_DT:
+                        # Timer with progress
+                        progress = min(1.0, t / duration)
+                        live_progress.progress(progress)
+                        live_time.markdown(f"### ⏱ **{t:.1f}s** / {duration}s")
+
+                        # Update force sum chart
+                        new_entry = pd.DataFrame({
+                            "Time": [t],
+                            "Sum Left": [sum_left],
+                            "Sum Right": [sum_right]
+                        }).set_index("Time")
+                        live_chart.add_rows(new_entry)
+
+                        # Update COP trajectory
+                        if len(cop_x) > 0:
+                            display_points = min(120, len(cop_x))
+                            fig_cop = go.Figure()
+                            fig_cop.add_trace(go.Scatter(
+                                x=cop_x[-display_points:],
+                                y=cop_y[-display_points:],
+                                mode='lines',
+                                line=dict(color='#f87171', width=2),
+                                name='COP Path'
+                            ))
+                            fig_cop.update_layout(
+                                xaxis_title="COP X",
+                                yaxis_title="COP Y",
+                                height=300,
+                                showlegend=False,
+                                yaxis=dict(scaleanchor="x", scaleratio=1),
+                                **_dark_layout(margin=dict(t=20, b=40, l=40, r=20))
+                            )
+                            fig_cop.update_xaxes(showgrid=True, gridcolor=_GRID_COLOR, zeroline=True,
+                                                 zerolinecolor=_ZERO_COLOR, color=_AXIS_COLOR)
+                            fig_cop.update_yaxes(showgrid=True, gridcolor=_GRID_COLOR, zeroline=True,
+                                                 zerolinecolor=_ZERO_COLOR, color=_AXIS_COLOR)
+                            live_cop_chart.plotly_chart(fig_cop, use_container_width=True)
+
+                        # Update force tables
+                        left_data = [[f"L{i + 1}", f"{fl[i]:.1f}"] for i in range(8)]
+                        left_data.append(["**Sum Left**", f"**{sum_left:.1f}**"])
+                        live_left.dataframe(
+                            pd.DataFrame(left_data, columns=["Sensor", "Force (N)"]),
+                            use_container_width=True,
+                            hide_index=True
+                        )
+
+                        right_data = [[f"R{i + 1}", f"{fr[i]:.1f}"] for i in range(8)]
+                        right_data.append(["**Sum Right**", f"**{sum_right:.1f}**"])
+                        live_right.dataframe(
+                            pd.DataFrame(right_data, columns=["Sensor", "Force (N)"]),
+                            use_container_width=True,
+                            hide_index=True
+                        )
+
+                        last_ui_update = t
+        except:
+            continue
+    ser_left.close();
+    ser_right.close()
     return pd.DataFrame(data), cop_x, cop_y, velocities
+
 
 # ======================================================
 # ================== MODEL ACCURACIES ==================
 # ======================================================
 # Set these to your validation-set accuracies (0.0 → 1.0).
 # These are the M1_acc and M2_acc weights in the ensemble formula.
-BINARY_MODEL_ACCURACY = 0.85   # binary logistic/SVM accuracy
-XGB_MODEL_ACCURACY    = 0.88   # XGBoost multiclass accuracy
+BINARY_MODEL_ACCURACY = 0.85  # binary logistic/SVM accuracy
+XGB_MODEL_ACCURACY = 0.88  # XGBoost multiclass accuracy
 
 
 def run_pd_inference(df):
@@ -323,29 +418,30 @@ def run_pd_inference(df):
     scaler_xgb = joblib.load("scaler.pkl")
     class_names_xgb = joblib.load("class_namesxgb.pkl")
 
-    binary_features = ['std_x','std_y','path_length','mean_velocity','std_velocity','jerk_std']
-    severity_features = ['mean_y','range_y','rms_x','max_velocity','jerk_std']
-    features_xgb = ['std_x','std_y','path_length','mean_velocity','std_velocity','jerk_std','mean_y','range_y','rms_x','max_velocity']
+    binary_features = ['std_x', 'std_y', 'path_length', 'mean_velocity', 'std_velocity', 'jerk_std']
+    severity_features = ['mean_y', 'range_y', 'rms_x', 'max_velocity', 'jerk_std']
+    features_xgb = ['std_x', 'std_y', 'path_length', 'mean_velocity', 'std_velocity', 'jerk_std', 'mean_y', 'range_y',
+                    'rms_x', 'max_velocity']
 
     # ── Model 1: Binary classifier → PD probability (D1) ──────────────────
     Xb = scaler_bin.transform(feats_df[binary_features])
-    pd_prob = binary_clf.predict_proba(Xb)[0, 1]          # D1
+    pd_prob = binary_clf.predict_proba(Xb)[0, 1]  # D1
 
     # ── Model 2: XGBoost → convert to PD probability (D2) ─────────────────
     Xx = scaler_xgb.transform(feats_df[features_xgb])
     probs = clf_xgb.predict_proba(Xx)[0]
     pred_idx = probs.argmax()
     xgb_label = class_names_xgb[pred_idx]
-    xgb_conf  = probs[pred_idx]
+    xgb_conf = probs[pred_idx]
 
     # D2 = confidence if XGBoost predicts PD, else (1 - confidence)
     xgb_pd_prob = float(xgb_conf) if xgb_label != "Control" else float(1.0 - xgb_conf)
 
     # ── Ensemble: weighted by (accuracy + per-sample confidence) ──────────
     M1_w = BINARY_MODEL_ACCURACY + float(pd_prob)
-    M2_w = XGB_MODEL_ACCURACY    + float(xgb_conf)
+    M2_w = XGB_MODEL_ACCURACY + float(xgb_conf)
 
-    blended_prob  = (M1_w * pd_prob + M2_w * xgb_pd_prob) / (M1_w + M2_w)
+    blended_prob = (M1_w * pd_prob + M2_w * xgb_pd_prob) / (M1_w + M2_w)
     blended_label = "PD" if blended_prob >= 0.5 else "Control"
 
     # ── Severity: only run if ensemble says PD, always None if Control ─────
@@ -357,19 +453,20 @@ def run_pd_inference(df):
 
     return {
         # Individual model outputs
-        "pd_prob":       pd_prob,
-        "binary_label":  "Control" if pd_prob < 0.5 else "PD",
-        "severity":      severity,
-        "xgb_label":     xgb_label,
-        "xgb_conf":      xgb_conf,
-        "xgb_pd_prob":   xgb_pd_prob,
+        "pd_prob": pd_prob,
+        "binary_label": "Control" if pd_prob < 0.5 else "PD",
+        "severity": severity,
+        "xgb_label": xgb_label,
+        "xgb_conf": xgb_conf,
+        "xgb_pd_prob": xgb_pd_prob,
         # Ensemble outputs
-        "blended_prob":  blended_prob,
+        "blended_prob": blended_prob,
         "blended_label": blended_label,
-        "M1_weight":     M1_w,
-        "M2_weight":     M2_w,
+        "M1_weight": M1_w,
+        "M2_weight": M2_w,
         **feats
     }
+
 
 # ======================================================
 # ================== HELPER FUNCTION ==================
@@ -378,45 +475,32 @@ def save_patient_session(patient_info, results, mode):
     dbname = get_database()
     collection_name = dbname["patients"]
     patient_doc = collection_name.find_one({"patient_name": patient_info["patient_name"]})
-    session_record = {"timestamp":datetime.datetime.now(),"test_type":mode, **results, **patient_info}
+    session_record = {"timestamp": datetime.datetime.now(), "test_type": mode, **results, **patient_info}
 
     def convert_numpy(obj):
-        if isinstance(obj, dict): return {k: convert_numpy(v) for k,v in obj.items()}
-        elif isinstance(obj, list): return [convert_numpy(v) for v in obj]
-        elif isinstance(obj, np.generic): return obj.item()
-        else: return obj
+        if isinstance(obj, dict):
+            return {k: convert_numpy(v) for k, v in obj.items()}
+        elif isinstance(obj, list):
+            return [convert_numpy(v) for v in obj]
+        elif isinstance(obj, np.generic):
+            return obj.item()
+        else:
+            return obj
+
     session_record = convert_numpy(session_record)
 
     if patient_doc is None:
-        new_patient = {**patient_info, "sessions":[session_record]}
+        new_patient = {**patient_info, "sessions": [session_record]}
         collection_name.insert_one(new_patient)
         st.success("New patient added and session recorded.")
     else:
-        collection_name.update_one({"_id":patient_doc["_id"]}, {"$push":{"sessions":session_record}})
+        collection_name.update_one({"_id": patient_doc["_id"]}, {"$push": {"sessions": session_record}})
         st.success("Session recorded for existing patient.")
+
 
 # ======================================================
 # ================== SHARED CHART HELPERS ==============
 # ======================================================
-_DARK_BG       = '#0e0e0e'
-_CARD_BG       = '#0f1b2d'
-_GRID_COLOR    = 'rgba(96,165,250,0.1)'
-_ZERO_COLOR    = 'rgba(96,165,250,0.2)'
-_AXIS_COLOR    = '#94a3b8'
-_TITLE_COLOR   = '#93c5fd'
-
-
-def _dark_layout(**extra):
-    base = dict(
-        paper_bgcolor=_CARD_BG,
-        plot_bgcolor=_CARD_BG,
-        font=dict(color=_AXIS_COLOR),
-        margin=dict(t=50, b=60, l=50, r=20),
-    )
-    base.update(extra)
-    return base
-
-
 def make_cop_figure(x_vals, y_vals):
     """Styled COP trajectory figure — dark theme."""
     fig = go.Figure()
@@ -495,8 +579,8 @@ def render_results_section(results):
     st.markdown('<p class="section-header">ML Inference Results</p>', unsafe_allow_html=True)
 
     blended_pct = results['blended_prob'] * 100
-    is_pd       = results['blended_label'] == "PD"
-    severity    = results['severity'] if results['severity'] else "N/A"
+    is_pd = results['blended_label'] == "PD"
+    severity = results['severity'] if results['severity'] else "N/A"
 
     # ── Row 1: Ensemble result — the headline number ──────────────────────
     st.markdown("##### Ensemble Prediction")
@@ -508,7 +592,7 @@ def render_results_section(results):
         delta_color="inverse" if is_pd else "normal"
     )
     c2.metric("Ensemble Label", results['blended_label'])
-    c3.metric("Severity",       severity)
+    c3.metric("Severity", severity)
 
     # ── Formula breakdown ─────────────────────────────────────────────────
     m1w = results['M1_weight']
@@ -519,23 +603,23 @@ def render_results_section(results):
             f"""
             | | Binary Model | XGBoost |
             |---|---|---|
-            | **PD Probability** | {results['pd_prob']*100:.1f}% | {results['xgb_pd_prob']*100:.1f}% |
-            | **Accuracy (fixed)** | {BINARY_MODEL_ACCURACY*100:.0f}% | {XGB_MODEL_ACCURACY*100:.0f}% |
-            | **Confidence (this sample)** | {results['pd_prob']*100:.1f}% | {results['xgb_conf']*100:.1f}% |
-            | **Total weight** | {m1w:.3f} ({m1w/total_w*100:.1f}%) | {m2w:.3f} ({m2w/total_w*100:.1f}%) |
+            | **PD Probability** | {results['pd_prob'] * 100:.1f}% | {results['xgb_pd_prob'] * 100:.1f}% |
+            | **Accuracy (fixed)** | {BINARY_MODEL_ACCURACY * 100:.0f}% | {XGB_MODEL_ACCURACY * 100:.0f}% |
+            | **Confidence (this sample)** | {results['pd_prob'] * 100:.1f}% | {results['xgb_conf'] * 100:.1f}% |
+            | **Total weight** | {m1w:.3f} ({m1w / total_w * 100:.1f}%) | {m2w:.3f} ({m2w / total_w * 100:.1f}%) |
 
-            **Formula:** `({m1w:.3f} × {results['pd_prob']*100:.1f}% + {m2w:.3f} × {results['xgb_pd_prob']*100:.1f}%) / {total_w:.3f} = {blended_pct:.1f}%`
+            **Formula:** `({m1w:.3f} × {results['pd_prob'] * 100:.1f}% + {m2w:.3f} × {results['xgb_pd_prob'] * 100:.1f}%) / {total_w:.3f} = {blended_pct:.1f}%`
             """
         )
 
     # ── Row 2: Individual model outputs ───────────────────────────────────
     st.markdown("##### Individual Models")
     col1, col2, col3 = st.columns(3)
-    col1.metric("Binary Model",    f"{results['pd_prob']*100:.1f}%",
+    col1.metric("Binary Model", f"{results['pd_prob'] * 100:.1f}%",
                 delta=results['binary_label'])
-    col2.metric("XGBoost Label",   f"{results['xgb_label']}",
-                delta=f"{results['xgb_conf']*100:.1f}% confidence")
-    col3.metric("XGBoost PD Prob", f"{results['xgb_pd_prob']*100:.1f}%")
+    col2.metric("XGBoost Label", f"{results['xgb_label']}",
+                delta=f"{results['xgb_conf'] * 100:.1f}% confidence")
+    col3.metric("XGBoost PD Prob", f"{results['xgb_pd_prob'] * 100:.1f}%")
 
 
 def render_patient_form(form_key):
@@ -544,13 +628,15 @@ def render_patient_form(form_key):
     with st.form(form_key):
         col_a, col_b = st.columns(2)
         with col_a:
-            name   = st.text_input("Patient Name", placeholder="Doe, John")
-            age    = st.number_input("Age", min_value=0, max_value=120, step=1)
-            gender = st.selectbox("Gender", ["Male","Female","Other"])
+            name = st.text_input("Patient Name", placeholder="Doe, John")
+            age = st.number_input("Age", min_value=0, max_value=120, step=1)
+            gender = st.selectbox("Gender", ["Male", "Female", "Other"])
         with col_b:
-            ethnicity        = st.selectbox("Ethnicity", ["African American","Asian","Caucasian","Native American","Hispanic","White","Other"])
-            weight           = st.number_input("Weight (kg)", min_value=0.0, step=0.1)
-            medication_state = st.selectbox("Medication State", ["ON","OFF"], index=0)
+            ethnicity = st.selectbox("Ethnicity",
+                                     ["African American", "Asian", "Caucasian", "Native American", "Hispanic", "White",
+                                      "Other"])
+            weight = st.number_input("Weight (kg)", min_value=0.0, step=0.1)
+            medication_state = st.selectbox("Medication State", ["ON", "OFF"], index=0)
 
         submitted = st.form_submit_button("Save Session", use_container_width=True)
 
@@ -604,14 +690,66 @@ with tab1:
             start_live = st.button("Start Live Collection", type="primary", use_container_width=True)
 
         if start_live:
-            with st.spinner(f"Recording for {duration} seconds..."):
-                raw_df, cop_x, cop_y, velocities = collect_live_gait_data(duration)
-                df, _ = calculate_COP(raw_df)
-                results = run_pd_inference(df)
+            st.markdown("---")
+            st.markdown('<p class="section-header">Live Data Collection</p>', unsafe_allow_html=True)
+
+            # Create placeholders for live updates
+            live_container = st.container()
+            live_progress = live_container.progress(0)
+            live_time = live_container.empty()
+
+            st.markdown("")  # Spacer
+
+            # Row 1: Force sum chart and COP trajectory
+            chart_col1, chart_col2 = live_container.columns([1, 1])
+            with chart_col1:
+                st.markdown("**Force Sum**")
+                live_chart = st.line_chart(pd.DataFrame(columns=["Sum Left", "Sum Right"]))
+
+            with chart_col2:
+                st.markdown("**COP Trajectory**")
+                live_cop_chart = st.empty()
+
+            st.markdown("")  # Spacer
+
+            # Row 2: Force tables
+            table_col1, table_col2 = live_container.columns(2)
+            with table_col1:
+                st.markdown("**Left Foot Forces**")
+                live_left = st.empty()
+
+            with table_col2:
+                st.markdown("**Right Foot Forces**")
+                live_right = st.empty()
+
+            # Start collection
+            raw_df, cop_x, cop_y, velocities = collect_live_gait_data(duration)
+
+            # Clear progress bar
+            live_progress.empty()
 
             st.success("Collection complete!")
 
-            st.markdown('<p class="section-header">Gait Visualisation</p>', unsafe_allow_html=True)
+            # ── Save raw data as tab-separated .txt ───────────────────────
+            # Columns: timestamp, L0-L7 (force), R0-R7 (force), sum_left, sum_right
+            col_names = (
+                    ["timestamp"]
+                    + [f"L{i}" for i in range(8)]
+                    + [f"R{i}" for i in range(8)]
+                    + ["sum_left", "sum_right"]
+            )
+            raw_df.columns = col_names
+            txt_bytes = raw_df.to_csv(sep="\t", index=False, header=False).encode("utf-8")
+            ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+            st.download_button(
+                label="Download raw sensor data (.txt)",
+                data=txt_bytes,
+                file_name=f"gait_raw_{ts}.txt",
+                mime="text/plain",
+            )
+
+            st.markdown("---")
+            st.markdown('<p class="section-header">Complete Gait Visualisation</p>', unsafe_allow_html=True)
             col1, col2 = st.columns(2, gap="large")
             with col1:
                 fig = make_cop_figure(cop_x, cop_y)
@@ -620,13 +758,21 @@ with tab1:
                 fig = make_velocity_figure(velocities)
                 st.plotly_chart(fig, use_container_width=True)
 
+            # Continue with inference
+            with st.spinner("Running ML inference..."):
+                # Convert DataFrame to StringIO object for calculate_COP
+                # calculate_COP expects: timestamp, L0-L7, R0-R7, sum_left, sum_right
+                csv_string = raw_df.to_csv(sep='\t', index=False, header=False)
+                file_like = StringIO(csv_string)
+                df, _ = calculate_COP(file_like)
+                results = run_pd_inference(df)
+
             st.markdown("---")
             render_results_section(results)
             st.markdown("---")
             submitted, patient_info = render_patient_form("patient_form_live")
             if submitted and patient_info["patient_name"]:
                 save_patient_session(patient_info, results, mode)
-
 
 # ---------------- TAB 2: PATIENT TRACKING ----------------
 with tab2:
@@ -652,6 +798,7 @@ with tab2:
                 med_states = df_long["medication_state"].tolist()
                 timestamps = df_long.index.tolist()
 
+
                 def add_med_shading(fig, timestamps, med_states):
                     if len(timestamps) < 2:
                         return fig
@@ -675,6 +822,7 @@ with tab2:
                             opacity=0.12, layer="below", line_width=0
                         )
                     return fig
+
 
                 def make_feature_chart(feature_col, label, color, y_format=None):
                     if feature_col not in df_long.columns:
@@ -700,6 +848,7 @@ with tab2:
                     if y_format:
                         fig.update_yaxes(tickformat=y_format)
                     return fig
+
 
                 # SECTION 1: PD Classification
                 st.markdown('<p class="section-header">PD Classification</p>', unsafe_allow_html=True)
@@ -767,7 +916,8 @@ with tab2:
                     ))
                     add_med_shading(fig, timestamps, med_states)
                     fig.update_layout(
-                        yaxis=dict(tickvals=list(label_map.values()), ticktext=list(label_map.keys()), title="XGBoost Label"),
+                        yaxis=dict(tickvals=list(label_map.values()), ticktext=list(label_map.keys()),
+                                   title="XGBoost Label"),
                         xaxis_title="Session",
                         paper_bgcolor=_CARD_BG,
                         plot_bgcolor=_CARD_BG,
@@ -784,11 +934,11 @@ with tab2:
                 st.markdown('<p class="section-header">Centre of Pressure — Spatial</p>', unsafe_allow_html=True)
                 col1, col2, col3 = st.columns(3)
                 spatial_features = [
-                    ("std_x",   "COP Std X (mm)",    "#1f77b4"),
-                    ("std_y",   "COP Std Y (mm)",    "#ff7f0e"),
-                    ("rms_x",   "COP RMS X (mm)",    "#2ca02c"),
-                    ("mean_y",  "COP Mean Y (mm)",   "#d62728"),
-                    ("range_y", "COP Range Y (mm)",  "#9467bd"),
+                    ("std_x", "COP Std X (mm)", "#1f77b4"),
+                    ("std_y", "COP Std Y (mm)", "#ff7f0e"),
+                    ("rms_x", "COP RMS X (mm)", "#2ca02c"),
+                    ("mean_y", "COP Mean Y (mm)", "#d62728"),
+                    ("range_y", "COP Range Y (mm)", "#9467bd"),
                     ("path_length", "Path Length (mm)", "#8c564b"),
                 ]
                 cols = [col1, col2, col3]
@@ -805,8 +955,8 @@ with tab2:
                 col1, col2, col3 = st.columns(3)
                 dynamics_features = [
                     ("mean_velocity", "Mean COP Velocity (mm/s)", "#17becf"),
-                    ("max_velocity",  "Max COP Velocity (mm/s)",  "#bcbd22"),
-                    ("std_velocity",  "Velocity Std Dev (mm/s)",  "#e377c2"),
+                    ("max_velocity", "Max COP Velocity (mm/s)", "#bcbd22"),
+                    ("std_velocity", "Velocity Std Dev (mm/s)", "#e377c2"),
                 ]
                 for idx, (feat, label, color) in enumerate(dynamics_features):
                     with [col1, col2, col3][idx]:
