@@ -57,12 +57,22 @@ def calculate_COP(file_path):
     dy = np.diff(df[24])
     df.loc[1:, 25] = np.sqrt(dx**2 + dy**2) / 0.01
     df.loc[0, 25] = 0
-    st.write(df)
+    #st.write(df)
 
-    return df, None
+    ds = double_support(df)
 
+    return df, ds
 
-def COP_features_foot(x, y, dt=0.01):
+def double_support(df):
+    count = 0
+    total = 0
+    for index, row in df.iterrows():
+        if row[17] > 20 and row[18] > 20:
+            count += 1
+        total += 1
+
+    return count/total
+def COP_features_foot(x, y, double_sup, dt=0.01):
     x = np.array(x)
     y = np.array(y)
 
@@ -73,6 +83,8 @@ def COP_features_foot(x, y, dt=0.01):
     ax = np.diff(dx)
     ay = np.diff(dy)
     jerk = np.sqrt(ax**2 + ay**2) / (dt**2)
+
+    st.write(double_sup)
 
     return {
         "mean_x": np.mean(x),
@@ -89,50 +101,52 @@ def COP_features_foot(x, y, dt=0.01):
         "max_velocity": np.max(v),
         "jerk_mean": np.mean(jerk),
         "jerk_std": np.std(jerk),
+        "double_support_pct": double_sup
     }
 
 
 # ---------------- LOAD DATA ----------------
-
 df1, _ = calculate_COP(
-    r"C:\Users\nimay\Downloads\NIMAYWALK1_copy_preserved.txt"
+    r"C:\Users\nimay\FSR_Gait_Analysis\sortedgaitdata\Control\JuCo01_01.txt"
 )
-
 df2, _ = calculate_COP(
-    r"C:\Users\nimay\Downloads\walk1ankitcontrol.txt"
+    r"C:\Users\nimay\FSR_Gait_Analysis\sortedgaitdata\HY_2.5\JuPt28_02.txt"
 )
+df3, _ = calculate_COP(
+    r"C:\Users\nimay\FSR_Gait_Analysis\sortedgaitdata\HY_3.0\JuPt18_01.txt"
+)
+# ---------------- COP STATIC PLOT (3 GROUPS) ----------------
+fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(18, 6))
 
-# ---------------- COP ANIMATION ----------------
+for ax, df, title, color in [
+    (ax1, df1, 'Control', 'steelblue'),
+    (ax2, df2, 'HY 2.5', 'orange'),
+    (ax3, df3, 'HY 3.0', 'green'),
+]:
+    # --- Sensor dots ---
+    lxs = [p[0] for p in l]
+    lys = [p[1] for p in l]
+    rxs = [p[0] for p in r]
+    rys = [p[1] for p in r]
 
-fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 6))
+    ax.scatter(lxs, lys, s=60, edgecolors='black', linewidths=0.8)
+    ax.scatter(rxs, rys, s=60, edgecolors='black', linewidths=0.8)
 
-ax1.set_xlim(-700, 700)
-ax1.set_ylim(-800, 800)
-ax1.set_title('Control')
-ax1.set_xlabel('COP X')
-ax1.set_ylabel('COP Y')
+    # --- COP Trajectory ---
+    ax.plot(df[23], df[24], lw=2, color=color)
 
-ax2.set_xlim(-700, 700)
-ax2.set_ylim(-800, 800)
-ax2.set_title('HY 3.0')
-ax2.set_xlabel('COP X')
-ax2.set_ylabel('COP Y')
-
-line1, = ax1.plot([], [], lw=2)
-line2, = ax2.plot([], [], lw=2, color='orange')
-
-def animate(i):
-    line1.set_data(df1[23][:i], df1[24][:i])
-    line2.set_data(df2[23][:i], df2[24][:i])
-    return line1, line2
-
-anim = FuncAnimation(fig, animate, frames=len(df1), interval=20, blit=True)
+    ax.set_xlim(-820, 820)
+    ax.set_ylim(-920, 920)
+    ax.set_title(title, fontsize=13, fontweight='bold')
+    ax.set_xlabel('COP X (mm)')
+    ax.set_ylabel('COP Y (mm)')
+    ax.set_aspect('equal')
+    ax.grid(True, alpha=0.4)
 
 plt.tight_layout()
 plt.show()
 
 # ---------------- VELOCITY PLOTS (STACKED) ----------------
-
 fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(10, 6), sharex=True)
 
 ax1.plot(df1[25])
@@ -147,4 +161,3 @@ ax1.set_xlim(0, 300)
 ax2.set_xlim(0, 300)
 plt.tight_layout()
 plt.show()
-

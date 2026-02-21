@@ -683,7 +683,7 @@ XGB_MODEL_ACCURACY    = 0.88
 
 
 def run_pd_inference(df):
-    feats    = COP_features_foot(df[23], df[24])
+    feats    = COP_features_foot(df[23], df[24], ds)
     feats_df = pd.DataFrame([feats])
 
     binary_clf      = joblib.load("binary_pd_model.pkl")
@@ -903,7 +903,7 @@ with tab1:
 
         if uploaded_file:
             with st.spinner("Analysing gait data..."):
-                df, _ = calculate_COP(uploaded_file)
+                df, ds = calculate_COP(uploaded_file)
                 results = run_pd_inference(df)
 
                 # Build gait cycle figure from the raw (pre-COP) data.
@@ -1010,8 +1010,8 @@ with tab1:
             # ── Gait cycle force plot (shown only after collection) ────────
             with st.spinner("Computing gait cycle force profile…"):
                 csv_string = raw_df.to_csv(sep="\t", index=False, header=False)
-                file_like  = StringIO(csv_string)
-                df_cop, _  = calculate_COP(file_like)
+                file_like = StringIO(csv_string)
+                df_cop, ds = calculate_COP(file_like)
 
                 # Rebuild integer-indexed df for gait cycle analysis
                 df_raw_indexed = pd.read_csv(

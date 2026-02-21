@@ -5,13 +5,12 @@ import matplotlib.pyplot as plt
 
 from features import calculate_COP, COP_features_foot
 
-from sklearn.ensemble import ExtraTreesClassifier
+from sklearn.ensemble import RandomForestClassifier, ExtraTreesClassifier
 from sklearn.preprocessing import StandardScaler
 from sklearn.model_selection import StratifiedKFold
 from sklearn.metrics import classification_report, confusion_matrix, ConfusionMatrixDisplay
 from sklearn.feature_selection import RFE
 import joblib
-from xgboost import XGBClassifier   # <-- ADDED
 
 # ---------------- Paths ----------------
 BASE_DIR = r"C:\Users\nimay\FSR_Gait_Analysis\sortedgaitdata"
@@ -29,8 +28,8 @@ for folder in sorted(os.listdir(BASE_DIR)):
         for file in os.listdir(folder_path):
             if file.endswith(".txt"):
                 file_path = os.path.join(folder_path, file)
-                df, _ = calculate_COP(file_path)
-                feats = COP_features_foot(df[23], df[24])
+                df, ds = calculate_COP(file_path)
+                feats = COP_features_foot(df[23], df[24], ds)
                 X.append(feats)
                 y.append(label)
         label += 1
@@ -43,17 +42,16 @@ all_features = list(X_df.columns)
 
 # ---------------- Binary Features ----------------
 X_bin = X_df[all_features].values
-y_binary = (y != 0).astype(int)
+y_binary = (y != 0).astype(int)  # 0 = control, 1 = PD
 
 # ---------------- Severity Features ----------------
 X_sev = X_df[all_features].values
-y_sev = y[y_binary == 1] - 1
-
+y_sev = y[y_binary == 1]
 
 # ---------------- Feature Selection ----------------
 print("Selecting top features...")
 
-# Binary (unchanged — still ExtraTrees)
+# Binary
 binary_clf_fs = ExtraTreesClassifier(n_estimators=500, max_depth=10, random_state=42)
 binary_clf_fs.fit(X_bin, y_binary)
 importances_bin = binary_clf_fs.feature_importances_
@@ -62,16 +60,9 @@ top_n_bin = 10
 binary_features = [all_features[i] for i in np.argsort(importances_bin)[-top_n_bin:][::-1]]
 print("Top binary features:", binary_features)
 
-# Severity (SWITCHED FROM RF TO XGBOOST)
+# Severity (PD only)
 Xs_sev = X_sev[y_binary == 1]
-severity_clf_fs = XGBClassifier(
-    n_estimators=500,
-    max_depth=5,
-    learning_rate=0.05,
-    eval_metric="mlogloss",
-    use_label_encoder=False,
-    random_state=42
-)
+severity_clf_fs = RandomForestClassifier(n_estimators=500, max_depth=10, random_state=42)
 severity_clf_fs.fit(Xs_sev, y_sev)
 importances_sev = severity_clf_fs.feature_importances_
 
@@ -80,22 +71,8 @@ severity_features = [all_features[i] for i in np.argsort(importances_sev)[-top_n
 print("Top severity features:", severity_features)
 
 # ---------------- Two-Stage Models ----------------
-binary_clf = ExtraTreesClassifier(
-    n_estimators=200,
-    max_depth=10,
-    class_weight='balanced',
-    random_state=42
-)
-
-# SWITCHED FROM RandomForest → XGBoost
-severity_clf = XGBClassifier(
-    n_estimators=500,
-    max_depth=5,
-    learning_rate=0.05,
-    eval_metric="mlogloss",
-    use_label_encoder=False,
-    random_state=42
-)
+binary_clf = ExtraTreesClassifier(n_estimators=200, max_depth=10, class_weight='balanced', random_state=42)
+severity_clf = RandomForestClassifier(n_estimators=500, max_depth=10, class_weight='balanced', random_state=42)
 
 X_bin_selected = X_df[binary_features].values
 X_sev_selected = X_df[severity_features].values
@@ -131,9 +108,9 @@ for train_idx, test_idx in skf.split(X_bin_selected, y_binary):
         Xs_train = scaler_sev.fit_transform(X_sev_selected[pd_train_idx])
         Xs_test = scaler_sev.transform(X_sev_selected[pd_test_idx])
 
-        severity_clf.fit(Xs_train, y[pd_train_idx]-1)
+        severity_clf.fit(Xs_train, y[pd_train_idx])
         sev_pred = severity_clf.predict(Xs_test)
-        final_preds[pd_test_idx] = sev_pred + 1
+        final_preds[pd_test_idx] = sev_pred
 
         all_pd_true.extend(y[pd_test_idx])
         all_pd_pred.extend(sev_pred)
@@ -161,8 +138,7 @@ plt.show()
 
 print("\n=== END-TO-END TWO-STAGE SYSTEM ===\n")
 print(classification_report(y, final_preds, target_names=class_names))
-ConfusionMatrixDisplay(confusion_matrix(y, final_preds),
-                       display_labels=class_names).plot(cmap="Blues")
+ConfusionMatrixDisplay(confusion_matrix(y, final_preds), display_labels=class_names).plot(cmap="Blues")
 plt.title("End-to-End Confusion Matrix")
 plt.show()
 
