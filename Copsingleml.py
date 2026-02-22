@@ -26,8 +26,8 @@ for folder in sorted(os.listdir(BASE_DIR)):
         for file in os.listdir(folder_path):
             if file.endswith(".txt"):
                 file_path = os.path.join(folder_path, file)
-                df, _ = calculate_COP(file_path)
-                feats = COP_features_foot(df[23], df[24])
+                df, ds = calculate_COP(file_path)
+                feats = COP_features_foot(df[23], df[24],ds)
                 X.append(feats)
                 y.append(label)
         label += 1

@@ -678,25 +678,25 @@ def collect_live_gait_data(duration=20):
 # ======================================================
 # ================== MODEL ACCURACIES ==================
 # ======================================================
-BINARY_MODEL_ACCURACY = 0.85
+BINARY_MODEL_ACCURACY = 0.93
 XGB_MODEL_ACCURACY    = 0.88
 
 
 def run_pd_inference(df):
-    feats    = COP_features_foot(df[23], df[24], ds)
+    feats = COP_features_foot(df[23], df[24], ds)
     feats_df = pd.DataFrame([feats])
 
-    binary_clf      = joblib.load("binary_pd_model.pkl")
-    severity_clf    = joblib.load("severity_pd_model.pkl")
-    scaler_bin      = joblib.load("scaler_binary.pkl")
-    scaler_sev      = joblib.load("scaler_severity.pkl")
-    class_names_sev = joblib.load("class_names.pkl")
+    binary_clf      = joblib.load("exp/ETFINJbinary_pdsdf_model.pkl")
+    severity_clf    = joblib.load("exp/ETFINseveritysdf_pd_model.pkl")
+    scaler_bin      = joblib.load("exp/ETFINscaler_bisdfnary.pkl")
+    scaler_sev      = joblib.load("exp/ETFINscaler_sdfseverity.pkl")
+    class_names_sev = joblib.load("exp/ETFINclass_sdfnames.pkl")
     clf_xgb         = joblib.load("pd_multiclass_xgb.pkl")
     scaler_xgb      = joblib.load("scaler.pkl")
     class_names_xgb = joblib.load("class_namesxgb.pkl")
 
-    binary_features  = ["std_x", "std_y", "path_length", "mean_velocity", "std_velocity", "jerk_std"]
-    severity_features = ["mean_y", "range_y", "rms_x", "max_velocity", "jerk_std"]
+    binary_features  = ['mean_y', 'double_support_pct', 'std_y', 'rms_y', 'range_y', 'range_x', 'rms_x', 'std_x', 'path_length', 'jerk_std']
+    severity_features = ['max_velocity', 'jerk_std', 'path_length', 'std_velocity', 'std_x', 'rms_x', 'mean_y', 'mean_velocity', 'mean_x', 'jerk_mean', 'rms_y', 'double_support_pct', 'std_y', 'range_x', 'range_y']
     features_xgb     = ["std_x", "std_y", "path_length", "mean_velocity", "std_velocity",
                          "jerk_std", "mean_y", "range_y", "rms_x", "max_velocity"]
 
