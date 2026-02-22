@@ -1014,10 +1014,17 @@ with tab1:
                 mime="text/plain",
             )
 
+            # ── Compute COP dataframe first ───────────────────────────────
+            with st.spinner("Processing gait data…"):
+                csv_string = raw_df.to_csv(sep="\t", index=False, header=False)
+                file_like = StringIO(csv_string)
+                df_cop, ds = calculate_COP(file_like)
+
             # ── Complete visualisation: COP + velocity ────────────────────
             st.markdown("---")
             st.markdown('<p class="section-header">Complete Gait Visualisation</p>',
                         unsafe_allow_html=True)
+
             col1, col2 = st.columns(2, gap="large")
             with col1:
                 fig = make_cop_figure(df_cop)
@@ -1026,11 +1033,13 @@ with tab1:
                 fig = make_velocity_figure(velocities)
                 st.plotly_chart(fig, use_container_width=True)
 
-            # ── Gait cycle force plot (shown only after collection) ────────
-            with st.spinner("Computing gait cycle force profile…"):
-                csv_string = raw_df.to_csv(sep="\t", index=False, header=False)
-                file_like = StringIO(csv_string)
-                df_cop, ds = calculate_COP(file_like)
+            # ── Gait cycle force plot ─────────────────────────────────────
+            df_raw_indexed = pd.read_csv(
+                StringIO(raw_df.to_csv(sep="\t", index=False, header=False)),
+                sep="\t", header=None
+            ).apply(pd.to_numeric, errors="coerce").fillna(0)
+
+            gait_fig = make_gait_cycle_figure(df_raw_indexed)
 
                 # Rebuild integer-indexed df for gait cycle analysis
                 df_raw_indexed = pd.read_csv(
