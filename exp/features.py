@@ -131,7 +131,8 @@ for ax, df, title, color in [
     ax.scatter(rxs, rys, s=60, edgecolors='black', linewidths=0.8)
 
     # --- COP Trajectory ---
-    ax.plot(df[23], df[24], lw=2, color=color)
+    ax.plot(df[19], df[20])  # left
+    ax.plot(df[21], df[22])  # right
 
     ax.set_xlim(-820, 820)
     ax.set_ylim(-920, 920)
