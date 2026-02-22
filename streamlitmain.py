@@ -275,12 +275,17 @@ st.markdown('<p class="subtitle">AI-Powered Gait Analysis & Parkinson\'s Detecti
 # ======================================================
 V_IN = 3.3
 R_FIXED = 10000.0
-BAUD_RATE = 9600
-SERIAL_PORT_LEFT = "COM3"
-SERIAL_PORT_RIGHT = "COM5"
+BAUD_RATE = 115200
+SERIAL_TIMEOUT = 0.03
+SERIAL_PORT_LEFT = "COM4"
+SERIAL_PORT_RIGHT = "COM6"
 NUM_SENSORS = 8
+ADC_MAX = 4095
 SORT_ORDER_LEFT = [4, 7, 5, 6, 2, 1, 3, 0]
 SORT_ORDER_RIGHT = [4, 5, 7, 2, 6, 3, 1, 0]
+UI_FORCE_DT = 0.10
+UI_COP_DT = 0.35
+UI_TABLE_DT = 0.35
 
 l = [(-500, -800), (-700, -400), (-300, -400), (-700, 0), (-300, 0), (-700, 400), (-300, 400), (-500, 800)]
 r = [(500, -800), (700, -400), (300, -400), (700, 0), (300, 0), (700, 400), (300, 400), (500, 800)]
@@ -575,98 +580,131 @@ def resistance_to_force(res):
     return max(0, slope * conductance + intercept) * 9.81
 
 
+def _read_latest_line(ser):
+    latest = b""
+    while ser.in_waiting > 0:
+        pkt = ser.readline()
+        if not pkt:
+            break
+        latest = pkt
+    if latest:
+        return latest.decode(errors="ignore").strip()
+    pkt = ser.readline()
+    return pkt.decode(errors="ignore").strip() if pkt else ""
+
+
+def _parse_sensor_line(line):
+    vals = np.fromstring(line, sep=",", dtype=np.int32)
+    if vals.size != NUM_SENSORS:
+        return None
+    if np.any(vals < 0):
+        return None
+    return np.clip(vals, 0, ADC_MAX)
+
+
 # ======================================================
 # ================== LIVE DATA =========================
 # ======================================================
 def collect_live_gait_data(duration=20):
-    ser_left  = serial.Serial(SERIAL_PORT_LEFT,  BAUD_RATE)
-    ser_right = serial.Serial(SERIAL_PORT_RIGHT, BAUD_RATE)
-    time.sleep(2)
+    ser_left  = serial.Serial(SERIAL_PORT_LEFT,  BAUD_RATE, timeout=SERIAL_TIMEOUT)
+    ser_right = serial.Serial(SERIAL_PORT_RIGHT, BAUD_RATE, timeout=SERIAL_TIMEOUT)
+    time.sleep(1.0)
+    ser_left.reset_input_buffer()
+    ser_right.reset_input_buffer()
     data, cop_x, cop_y, velocities = [], [], [], [0]
     start, t0 = time.perf_counter(), time.perf_counter()
-    last_ui_update = 0.0
-    UI_DT = 0.15
+    last_force_update = 0.0
+    last_cop_update = 0.0
+    last_table_update = 0.0
 
     while time.perf_counter() - start < duration:
         try:
-            line_left  = ser_left.readline().decode().strip()
-            time.sleep(0.001)
-            line_right = ser_right.readline().decode().strip()
-            vl, vr = line_left.split(","), line_right.split(",")
-            if len(vl) == NUM_SENSORS and len(vr) == NUM_SENSORS:
-                fl = [resistance_to_force(analog_to_resistance(int(v))) for v in vl if v.isdigit()]
-                fr = [resistance_to_force(analog_to_resistance(int(v))) for v in vr if v.isdigit()]
-                if len(fl) == NUM_SENSORS and len(fr) == NUM_SENSORS:
-                    fl = [fl[i] for i in SORT_ORDER_LEFT]
-                    fr = [fr[i] for i in SORT_ORDER_RIGHT]
-                    t = time.perf_counter() - t0
-                    sum_left, sum_right = sum(fl), sum(fr)
-                    total_force = sum_left + sum_right
-                    if total_force > 0:
-                        cop_x_val = sum(fl[i] * l[i][0] for i in range(8)) + sum(fr[i] * r[i][0] for i in range(8))
-                        cop_y_val = sum(fl[i] * l[i][1] for i in range(8)) + sum(fr[i] * r[i][1] for i in range(8))
-                        cop_x_val /= total_force
-                        cop_y_val /= total_force
-                        cop_x.append(cop_x_val)
-                        cop_y.append(cop_y_val)
-                        if len(cop_x) > 1:
-                            dx, dy = cop_x[-1] - cop_x[-2], cop_y[-1] - cop_y[-2]
-                            velocities.append(np.sqrt(dx**2 + dy**2) / 0.01)
-                        else:
-                            velocities.append(0)
-                    data.append([t] + fl + fr + [sum_left, sum_right])
+            line_left = _read_latest_line(ser_left)
+            line_right = _read_latest_line(ser_right)
+            if not line_left or not line_right:
+                continue
 
-                    if t - last_ui_update >= UI_DT:
-                        progress = min(1.0, t / duration)
-                        live_progress.progress(progress)
-                        live_time.markdown(f"### ⏱ **{t:.1f}s** / {duration}s")
+            vl = _parse_sensor_line(line_left)
+            vr = _parse_sensor_line(line_right)
+            if vl is None or vr is None:
+                continue
 
-                        new_entry = pd.DataFrame({
-                            "Time": [t],
-                            "Sum Left": [sum_left],
-                            "Sum Right": [sum_right]
-                        }).set_index("Time")
-                        live_chart.add_rows(new_entry)
+            fl = [resistance_to_force(analog_to_resistance(int(v))) for v in vl]
+            fr = [resistance_to_force(analog_to_resistance(int(v))) for v in vr]
+            fl = [fl[i] for i in SORT_ORDER_LEFT]
+            fr = [fr[i] for i in SORT_ORDER_RIGHT]
 
-                        if len(cop_x) > 0:
-                            display_points = min(120, len(cop_x))
-                            fig_cop = go.Figure()
-                            fig_cop.add_trace(go.Scatter(
-                                x=cop_x[-display_points:],
-                                y=cop_y[-display_points:],
-                                mode="lines",
-                                line=dict(color="#f87171", width=2),
-                                name="COP Path"
-                            ))
-                            fig_cop.update_layout(
-                                xaxis_title="COP X",
-                                yaxis_title="COP Y",
-                                height=300,
-                                showlegend=False,
-                                yaxis=dict(scaleanchor="x", scaleratio=1),
-                                **_dark_layout(margin=dict(t=20, b=40, l=40, r=20))
-                            )
-                            fig_cop.update_xaxes(showgrid=True, gridcolor=_GRID_COLOR,
-                                                 zeroline=True, zerolinecolor=_ZERO_COLOR,
-                                                 color=_AXIS_COLOR)
-                            fig_cop.update_yaxes(showgrid=True, gridcolor=_GRID_COLOR,
-                                                 zeroline=True, zerolinecolor=_ZERO_COLOR,
-                                                 color=_AXIS_COLOR)
-                            live_cop_chart.plotly_chart(fig_cop, use_container_width=True)
+            t = time.perf_counter() - t0
+            sum_left, sum_right = sum(fl), sum(fr)
+            total_force = sum_left + sum_right
+            if total_force > 0:
+                cop_x_val = sum(fl[i] * l[i][0] for i in range(8)) + sum(fr[i] * r[i][0] for i in range(8))
+                cop_y_val = sum(fl[i] * l[i][1] for i in range(8)) + sum(fr[i] * r[i][1] for i in range(8))
+                cop_x_val /= total_force
+                cop_y_val /= total_force
+                cop_x.append(cop_x_val)
+                cop_y.append(cop_y_val)
+                if len(cop_x) > 1:
+                    dx, dy = cop_x[-1] - cop_x[-2], cop_y[-1] - cop_y[-2]
+                    dt = max(1e-6, t - data[-1][0]) if data else 0.01
+                    velocities.append(np.sqrt(dx**2 + dy**2) / dt)
+                else:
+                    velocities.append(0)
+            data.append([t] + fl + fr + [sum_left, sum_right])
 
-                        left_data = [[f"L{i+1}", f"{fl[i]:.1f}"] for i in range(8)]
-                        left_data.append(["**Sum Left**", f"**{sum_left:.1f}**"])
-                        live_left.dataframe(
-                            pd.DataFrame(left_data, columns=["Sensor", "Force (N)"]),
-                            use_container_width=True, hide_index=True)
+            if t - last_force_update >= UI_FORCE_DT:
+                progress = min(1.0, t / duration)
+                live_progress.progress(progress)
+                live_time.markdown(f"### ⏱ **{t:.1f}s** / {duration}s")
 
-                        right_data = [[f"R{i+1}", f"{fr[i]:.1f}"] for i in range(8)]
-                        right_data.append(["**Sum Right**", f"**{sum_right:.1f}**"])
-                        live_right.dataframe(
-                            pd.DataFrame(right_data, columns=["Sensor", "Force (N)"]),
-                            use_container_width=True, hide_index=True)
+                new_entry = pd.DataFrame({
+                    "Time": [t],
+                    "Sum Left": [sum_left],
+                    "Sum Right": [sum_right]
+                }).set_index("Time")
+                live_chart.add_rows(new_entry)
+                last_force_update = t
 
-                        last_ui_update = t
+            if len(cop_x) > 0 and t - last_cop_update >= UI_COP_DT:
+                display_points = min(120, len(cop_x))
+                fig_cop = go.Figure()
+                fig_cop.add_trace(go.Scatter(
+                    x=cop_x[-display_points:],
+                    y=cop_y[-display_points:],
+                    mode="lines",
+                    line=dict(color="#f87171", width=2),
+                    name="COP Path"
+                ))
+                fig_cop.update_layout(
+                    xaxis_title="COP X",
+                    yaxis_title="COP Y",
+                    height=300,
+                    showlegend=False,
+                    yaxis=dict(scaleanchor="x", scaleratio=1),
+                    **_dark_layout(margin=dict(t=20, b=40, l=40, r=20))
+                )
+                fig_cop.update_xaxes(showgrid=True, gridcolor=_GRID_COLOR,
+                                     zeroline=True, zerolinecolor=_ZERO_COLOR,
+                                     color=_AXIS_COLOR)
+                fig_cop.update_yaxes(showgrid=True, gridcolor=_GRID_COLOR,
+                                     zeroline=True, zerolinecolor=_ZERO_COLOR,
+                                     color=_AXIS_COLOR)
+                live_cop_chart.plotly_chart(fig_cop, use_container_width=True)
+                last_cop_update = t
+
+            if t - last_table_update >= UI_TABLE_DT:
+                left_data = [[f"L{i+1}", f"{fl[i]:.1f}"] for i in range(8)]
+                left_data.append(["**Sum Left**", f"**{sum_left:.1f}**"])
+                live_left.dataframe(
+                    pd.DataFrame(left_data, columns=["Sensor", "Force (N)"]),
+                    use_container_width=True, hide_index=True)
+
+                right_data = [[f"R{i+1}", f"{fr[i]:.1f}"] for i in range(8)]
+                right_data.append(["**Sum Right**", f"**{sum_right:.1f}**"])
+                live_right.dataframe(
+                    pd.DataFrame(right_data, columns=["Sensor", "Force (N)"]),
+                    use_container_width=True, hide_index=True)
+                last_table_update = t
         except Exception:
             continue
 
@@ -1041,13 +1079,13 @@ with tab1:
 
             gait_fig = make_gait_cycle_figure(df_raw_indexed)
 
-                # Rebuild integer-indexed df for gait cycle analysis
-                df_raw_indexed = pd.read_csv(
-                    StringIO(raw_df.to_csv(sep="\t", index=False, header=False)),
-                    sep="\t", header=None
-                ).apply(pd.to_numeric, errors="coerce").fillna(0)
+            # Rebuild integer-indexed df for gait cycle analysis
+            df_raw_indexed = pd.read_csv(
+                StringIO(raw_df.to_csv(sep="\t", index=False, header=False)),
+                sep="\t", header=None
+            ).apply(pd.to_numeric, errors="coerce").fillna(0)
 
-                gait_fig = make_gait_cycle_figure(df_raw_indexed)
+            gait_fig = make_gait_cycle_figure(df_raw_indexed)
 
             if gait_fig is not None:
                 st.plotly_chart(gait_fig, use_container_width=True)
@@ -1251,3 +1289,4 @@ with tab2:
 
             else:
                 st.info("No sessions recorded for this patient yet.")
+
