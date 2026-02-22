@@ -820,8 +820,6 @@ def make_velocity_figure(velocities):
     fig.update_xaxes(showgrid=True, gridcolor=_GRID_COLOR, color=_AXIS_COLOR)
     fig.update_yaxes(showgrid=True, gridcolor=_GRID_COLOR, color=_AXIS_COLOR)
     return fig
-
-
 def render_results_section(results):
     st.markdown('<p class="section-header">ML Inference Results</p>', unsafe_allow_html=True)
 
@@ -829,18 +827,41 @@ def render_results_section(results):
     is_pd       = results["blended_label"] == "PD"
     severity    = results["severity"] if results["severity"] else "N/A"
 
-    st.markdown("##### Ensemble Prediction")
-    c1, c2, c3 = st.columns([1.2, 1, 1])
-    c1.metric("Blended PD Probability", f"{blended_pct:.1f}%",
-              delta="High risk" if is_pd else "Low risk",
-              delta_color="inverse" if is_pd else "normal")
-    c2.metric("Ensemble Label", results["blended_label"])
-    c3.metric("Severity", severity)
+    # ── Ensemble Prediction box with background color ──
+    box_color = "#ff9999" if is_pd else "#99ff99"  # red-ish or green-ish
+    st.markdown(
+        f"""
+        <div style='
+            background-color:{box_color};
+            padding: 20px;
+            border-radius: 10px;
+            text-align:center;
+            font-weight:bold;
+            font-size:24px;
+        '>
+            Ensemble Prediction: {results['blended_label']}
+        </div>
+        """,
+        unsafe_allow_html=True
+    )
 
-    m1w = results["M1_weight"]; m2w = results["M2_weight"]; total_w = m1w + m2w
-    with st.expander("Show ensemble weight breakdown", expanded=False):
+    # ── Blended PD probability box (normal metric) ──
+    st.metric(
+        "Blended PD Probability",
+        f"{blended_pct:.1f}%",
+        delta="High risk" if is_pd else "Low risk",
+        delta_color="inverse" if is_pd else "normal"
+    )
+
+    # ── Severity
+    st.metric("Severity", severity)
+
+    # ── Other details in an expander ──
+    with st.expander("Show individual model results", expanded=False):
+        m1w = results["M1_weight"]; m2w = results["M2_weight"]; total_w = m1w + m2w
         st.markdown(
             f"""
+            ### Ensemble Weight Breakdown
             | | Binary Model | XGBoost |
             |---|---|---|
             | **PD Probability** | {results["pd_prob"]*100:.1f}% | {results["xgb_pd_prob"]*100:.1f}% |
@@ -848,18 +869,16 @@ def render_results_section(results):
             | **Confidence (this sample)** | {results["pd_prob"]*100:.1f}% | {results["xgb_conf"]*100:.1f}% |
             | **Total weight** | {m1w:.3f} ({m1w/total_w*100:.1f}%) | {m2w:.3f} ({m2w/total_w*100:.1f}%) |
 
-            **Formula:** `({m1w:.3f} × {results["pd_prob"]*100:.1f}% + {m2w:.3f} × {results["xgb_pd_prob"]*100:.1f}%) / {total_w:.3f} = {blended_pct:.1f}%`
+            **Blended formula:** `({m1w:.3f} × {results["pd_prob"]*100:.1f}% + {m2w:.3f} × {results["xgb_pd_prob"]*100:.1f}%) / {total_w:.3f} = {blended_pct:.1f}%`
             """
         )
 
-    st.markdown("##### Individual Models")
-    col1, col2, col3 = st.columns(3)
-    col1.metric("Binary Model", f"{results['pd_prob']*100:.1f}%",
-                delta=results["binary_label"])
-    col2.metric("XGBoost Label", results["xgb_label"],
-                delta=f"{results['xgb_conf']*100:.1f}% confidence")
-    col3.metric("XGBoost PD Prob", f"{results['xgb_pd_prob']*100:.1f}%")
-
+        st.markdown("### Individual Model Outputs")
+        col1, col2, col3 = st.columns(3)
+        col1.metric("Binary Model", f"{results['pd_prob']*100:.1f}%", delta=results["binary_label"])
+        col2.metric("XGBoost Label", results["xgb_label"],
+                    delta=f"{results['xgb_conf']*100:.1f}% confidence")
+        col3.metric("XGBoost PD Prob", f"{results['xgb_pd_prob']*100:.1f}%")
 
 def render_patient_form(form_key):
     st.markdown('<p class="section-header">Patient Information</p>', unsafe_allow_html=True)
