@@ -8,6 +8,22 @@ import argparse
 import os
 import glob
 import streamlit as st
+
+# Base directory for model files (so paths work regardless of cwd)
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _find_model(*candidates):
+    """Return first path that exists under script dir or cwd. Raises FileNotFoundError if none found."""
+    for name in candidates:
+        for base in (_SCRIPT_DIR, os.getcwd()):
+            p = os.path.normpath(os.path.join(base, name))
+            if os.path.isfile(p):
+                return p
+    raise FileNotFoundError(
+        f"Model file not found. Tried: {list(candidates)} under {_SCRIPT_DIR!r} and cwd. "
+        "Put the .pkl files in the GaitSense folder or in GaitSense/exp/, or run the training scripts in exp/ to generate them."
+    )
 import pandas as pd
 import numpy as np
 import joblib
@@ -17,7 +33,7 @@ import plotly.graph_objects as go
 from io import StringIO
 from scipy.interpolate import interp1d
 from MONGODBGET import get_database
-from copscratch import calculate_COP, COP_features_foot
+from copscratch import calculate_COP, COP_features_foot, double_support
 import datetime
 
 def compute_per_foot_cop(df):
@@ -275,10 +291,16 @@ st.markdown('<p class="subtitle">AI-Powered Gait Analysis & Parkinson\'s Detecti
 # ======================================================
 V_IN = 3.3
 R_FIXED = 10000.0
+# Match ESP32: Serial.begin(115200) and SerialBT
 BAUD_RATE = 115200
-SERIAL_TIMEOUT = 0.03
-SERIAL_PORT_LEFT = "COM4"
-SERIAL_PORT_RIGHT = "COM6"
+# Timeout so readline() doesn't block forever if ESP32 disconnects
+SERIAL_TIMEOUT = 1.0
+# Live recording: sample at 100 Hz (one sample every 10 ms)
+LIVE_SAMPLE_RATE_HZ = 100
+SAMPLE_INTERVAL = 1.0 / LIVE_SAMPLE_RATE_HZ  # 0.01 s
+# On macOS, paired BT devices appear as /dev/tty.<Name>
+SERIAL_PORT_LEFT = "/dev/tty.GaitSenseESP322"
+SERIAL_PORT_RIGHT = "/dev/tty.GaitSenseESP324"
 NUM_SENSORS = 8
 ADC_MAX = 4095
 SORT_ORDER_LEFT = [4, 7, 5, 6, 2, 1, 3, 0]
@@ -588,9 +610,9 @@ def _read_latest_line(ser):
             break
         latest = pkt
     if latest:
-        return latest.decode(errors="ignore").strip()
+        return latest.decode("utf-8", errors="replace").strip()
     pkt = ser.readline()
-    return pkt.decode(errors="ignore").strip() if pkt else ""
+    return pkt.decode("utf-8", errors="replace").strip() if pkt else ""
 
 
 def _parse_sensor_line(line):
@@ -605,14 +627,23 @@ def _parse_sensor_line(line):
 # ======================================================
 # ================== LIVE DATA =========================
 # ======================================================
-def collect_live_gait_data(duration=20):
-    ser_left  = serial.Serial(SERIAL_PORT_LEFT,  BAUD_RATE, timeout=SERIAL_TIMEOUT)
-    ser_right = serial.Serial(SERIAL_PORT_RIGHT, BAUD_RATE, timeout=SERIAL_TIMEOUT)
-    time.sleep(1.0)
+def collect_live_gait_data(duration=20, ser_left=None, ser_right=None):
+    """
+    Collect live gait data for `duration` seconds.
+    If ser_left/ser_right are provided and open, they are reused and not closed (for back-to-back collections).
+    Otherwise ports are opened and closed at the end.
+    """
+    own_ports = False
+    if ser_left is None or ser_right is None or not getattr(ser_left, "is_open", True) or not getattr(ser_right, "is_open", True):
+        ser_left = serial.Serial(SERIAL_PORT_LEFT,  BAUD_RATE, timeout=SERIAL_TIMEOUT)
+        ser_right = serial.Serial(SERIAL_PORT_RIGHT, BAUD_RATE, timeout=SERIAL_TIMEOUT)
+        own_ports = True
+        time.sleep(1.0)
     ser_left.reset_input_buffer()
     ser_right.reset_input_buffer()
     data, cop_x, cop_y, velocities = [], [], [], [0]
     start, t0 = time.perf_counter(), time.perf_counter()
+    last_sample_time = None  # 100 Hz: only record when elapsed >= SAMPLE_INTERVAL
     last_force_update = 0.0
     last_cop_update = 0.0
     last_table_update = 0.0
@@ -635,6 +666,14 @@ def collect_live_gait_data(duration=20):
             fr = [fr[i] for i in SORT_ORDER_RIGHT]
 
             t = time.perf_counter() - t0
+            # 100 Hz sampling: only record when at least SAMPLE_INTERVAL has elapsed
+            if last_sample_time is not None and (t - last_sample_time) < SAMPLE_INTERVAL:
+                continue
+            last_sample_time = t
+
+            # CSV timestamps exactly 0.01 s apart (0, 0.01, 0.02, ...)
+            t_csv = len(data) * SAMPLE_INTERVAL
+
             sum_left, sum_right = sum(fl), sum(fr)
             total_force = sum_left + sum_right
             if total_force > 0:
@@ -646,11 +685,10 @@ def collect_live_gait_data(duration=20):
                 cop_y.append(cop_y_val)
                 if len(cop_x) > 1:
                     dx, dy = cop_x[-1] - cop_x[-2], cop_y[-1] - cop_y[-2]
-                    dt = max(1e-6, t - data[-1][0]) if data else 0.01
-                    velocities.append(np.sqrt(dx**2 + dy**2) / dt)
+                    velocities.append(np.sqrt(dx**2 + dy**2) / SAMPLE_INTERVAL)
                 else:
                     velocities.append(0)
-            data.append([t] + fl + fr + [sum_left, sum_right])
+            data.append([t_csv] + fl + fr + [sum_left, sum_right])
 
             if t - last_force_update >= UI_FORCE_DT:
                 progress = min(1.0, t / duration)
@@ -658,7 +696,7 @@ def collect_live_gait_data(duration=20):
                 live_time.markdown(f"### ⏱ **{t:.1f}s** / {duration}s")
 
                 new_entry = pd.DataFrame({
-                    "Time": [t],
+                    "Time": [t_csv],
                     "Sum Left": [sum_left],
                     "Sum Right": [sum_right]
                 }).set_index("Time")
@@ -706,10 +744,12 @@ def collect_live_gait_data(duration=20):
                     use_container_width=True, hide_index=True)
                 last_table_update = t
         except Exception:
+            # Skip malformed lines or transient read errors
             continue
 
-    ser_left.close()
-    ser_right.close()
+    if own_ports:
+        ser_left.close()
+        ser_right.close()
     return pd.DataFrame(data), cop_x, cop_y, velocities
 
 
@@ -720,18 +760,19 @@ BINARY_MODEL_ACCURACY = 0.93
 XGB_MODEL_ACCURACY    = 0.88
 
 
-def run_pd_inference(df):
-    feats = COP_features_foot(df[23], df[24], ds)
+def run_pd_inference(df, dt=0.01):
+    ds = double_support(df)  # fraction of time both feet on ground (cols 17, 18 > 20)
+    feats = COP_features_foot(df[23], df[24], ds, dt)
     feats_df = pd.DataFrame([feats])
-
-    binary_clf      = joblib.load("exp/ETFINJbinary_pdsdf_model.pkl")
-    severity_clf    = joblib.load("exp/ETFINseveritysdf_pd_model.pkl")
-    scaler_bin      = joblib.load("exp/ETFINscaler_bisdfnary.pkl")
-    scaler_sev      = joblib.load("exp/ETFINscaler_sdfseverity.pkl")
-    class_names_sev = joblib.load("exp/ETFINclass_sdfnames.pkl")
-    clf_xgb         = joblib.load("pd_multiclass_xgb.pkl")
-    scaler_xgb      = joblib.load("scaler.pkl")
-    class_names_xgb = joblib.load("class_namesxgb.pkl")
+    st.write(ds)
+    binary_clf      = joblib.load(_find_model("exp/ETFINJbinary_pdsdf_model.pkl", "ETFINJbinary_pdsdf_model.pkl", "exp/binary_pd_model.pkl", "binary_pd_model.pkl"))
+    severity_clf    = joblib.load(_find_model("exp/ETFINseveritysdf_pd_model.pkl", "ETFINseveritysdf_pd_model.pkl", "exp/severity_pd_model.pkl", "severity_pd_model.pkl"))
+    scaler_bin      = joblib.load(_find_model("exp/ETFINscaler_bisdfnary.pkl", "ETFINscaler_bisdfnary.pkl", "exp/scaler_binary.pkl", "scaler_binary.pkl"))
+    scaler_sev      = joblib.load(_find_model("exp/ETFINscaler_sdfseverity.pkl", "ETFINscaler_sdfseverity.pkl", "exp/scaler_severity.pkl", "scaler_severity.pkl"))
+    class_names_sev = joblib.load(_find_model("exp/ETFINclass_sdfnames.pkl", "ETFINclass_sdfnames.pkl", "exp/class_names.pkl", "class_names.pkl"))
+    clf_xgb         = joblib.load(_find_model("pd_multiclass_xgb.pkl", "exp/pd_multiclass_xgb.pkl"))
+    scaler_xgb      = joblib.load(_find_model("scaler.pkl", "exp/scaler.pkl"))
+    class_names_xgb = joblib.load(_find_model("class_namesxgb.pkl", "exp/class_namesxgb.pkl"))
 
     binary_features  = ['mean_y', 'double_support_pct', 'std_y', 'rms_y', 'range_y', 'range_x', 'rms_x', 'std_x', 'path_length', 'jerk_std']
     severity_features = ['max_velocity', 'jerk_std', 'path_length', 'std_velocity', 'std_x', 'rms_x', 'mean_y', 'mean_velocity', 'mean_x', 'jerk_mean', 'rms_y', 'double_support_pct', 'std_y', 'range_x', 'range_y']
@@ -994,12 +1035,33 @@ with tab1:
 
     # ── LIVE MODE ──────────────────────────────────────────────────────────
     if mode == "Live sensor collection":
+        if "live_ser_left" not in st.session_state:
+            st.session_state.live_ser_left = None
+        if "live_ser_right" not in st.session_state:
+            st.session_state.live_ser_right = None
+
         duration = st.slider("Collection duration (seconds)", 5, 180, 30)
 
-        col_btn, _ = st.columns([1, 3])
+        col_btn, col_disc, _ = st.columns([1, 1, 2])
         with col_btn:
             start_live = st.button("Start Live Collection", type="primary",
                                    use_container_width=True)
+        with col_disc:
+            disconnect_live = st.button("Disconnect devices", use_container_width=True,
+                                        help="Close Bluetooth connections so you can start fresh or reconnect later.")
+        st.caption("Connection is kept open between collections so you can run multiple recordings without re-pairing. Use **Disconnect devices** when finished.")
+
+        if disconnect_live and (st.session_state.live_ser_left is not None or st.session_state.live_ser_right is not None):
+            try:
+                if st.session_state.live_ser_left is not None and getattr(st.session_state.live_ser_left, "is_open", False):
+                    st.session_state.live_ser_left.close()
+                if st.session_state.live_ser_right is not None and getattr(st.session_state.live_ser_right, "is_open", False):
+                    st.session_state.live_ser_right.close()
+            except Exception:
+                pass
+            st.session_state.live_ser_left = None
+            st.session_state.live_ser_right = None
+            st.info("Devices disconnected. Reconnect in system Bluetooth settings if you want to run another collection.")
 
         if start_live:
             st.markdown("---")
@@ -1030,8 +1092,39 @@ with tab1:
                 st.markdown("**Right Foot Forces**")
                 live_right = st.empty()
 
+            # ── Get or open serial ports (keep open between collections to avoid re-pairing) ──
+            need_open = (
+                st.session_state.live_ser_left is None or st.session_state.live_ser_right is None
+                or not getattr(st.session_state.live_ser_left, "is_open", True)
+                or not getattr(st.session_state.live_ser_right, "is_open", True)
+            )
+            if need_open:
+                try:
+                    if st.session_state.live_ser_left is not None:
+                        try:
+                            st.session_state.live_ser_left.close()
+                        except Exception:
+                            pass
+                    if st.session_state.live_ser_right is not None:
+                        try:
+                            st.session_state.live_ser_right.close()
+                        except Exception:
+                            pass
+                    st.session_state.live_ser_left = serial.Serial(SERIAL_PORT_LEFT,  BAUD_RATE, timeout=SERIAL_TIMEOUT)
+                    st.session_state.live_ser_right = serial.Serial(SERIAL_PORT_RIGHT, BAUD_RATE, timeout=SERIAL_TIMEOUT)
+                    time.sleep(1.0)
+                except serial.SerialException as e:
+                    st.session_state.live_ser_left = None
+                    st.session_state.live_ser_right = None
+                    st.error(f"Cannot open serial ports: {e}. Check that both devices are paired and connected (e.g. in Bluetooth settings).")
+                    st.stop()
+
             # ── Collect ───────────────────────────────────────────────────
-            raw_df, cop_x, cop_y, velocities = collect_live_gait_data(duration)
+            raw_df, cop_x, cop_y, velocities = collect_live_gait_data(
+                duration,
+                ser_left=st.session_state.live_ser_left,
+                ser_right=st.session_state.live_ser_right,
+            )
             live_progress.empty()
             st.success("Collection complete!")
 
@@ -1289,4 +1382,3 @@ with tab2:
 
             else:
                 st.info("No sessions recorded for this patient yet.")
-

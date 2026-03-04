@@ -75,6 +75,10 @@ def double_support(df):
 def COP_features_foot(x, y, double_sup, dt=0.01):
     x = np.array(x)
     y = np.array(y)
+    try:
+        dt = max(float(dt), 1e-9)
+    except (TypeError, ValueError):
+        dt = 0.01
 
     dx = np.diff(x)
     dy = np.diff(y)
@@ -83,8 +87,6 @@ def COP_features_foot(x, y, double_sup, dt=0.01):
     ax = np.diff(dx)
     ay = np.diff(dy)
     jerk = np.sqrt(ax**2 + ay**2) / (dt**2)
-
-    st.write(double_sup)
 
     return {
         "mean_x": np.mean(x),
