@@ -2,58 +2,46 @@ import pandas as pd
 import seaborn as sns
 import matplotlib.pyplot as plt
 import numpy as np
+import os
 from sklearn.decomposition import PCA
 from sklearn.preprocessing import StandardScaler
 from sklearn.ensemble import ExtraTreesRegressor
-from sklearn.model_selection import train_test_split
 from sklearn.metrics import mean_squared_error, r2_score, mean_absolute_error
+from scipy.ndimage import uniform_filter1d
 
 # =========================
-# 1. LOAD DATA
+# 1. PATHS
 # =========================
-file_path = r"C:\Users\nimay\FSR_Gait_Analysis\sortedgaitdata\Control\JuCo01_01.txt"
-df = pd.read_csv(file_path, sep=r"\s+", header=None)
+data_folder = r"C:\Users\nimay\FSR_Gait_Analysis\sortedgaitdata\Control"
 
-# Assign column names
+# =========================
+# 2. PREPROCESS FUNCTION
+# =========================
+def preprocess(df):
+    left_cols = [f"L{i}" for i in range(1, 9)]
+    right_cols = [f"R{i}" for i in range(1, 9)]
+    columns = ["time"] + left_cols + right_cols + ["L_sum", "R_sum"]
+    df.columns = columns
+    df = df[(df["L_sum"] + df["R_sum"]) > 0]  # remove air phase
+    return df
+
+# =========================
+# 3. LOAD ALL FILE NAMES
+# =========================
+all_files = [f for f in os.listdir(data_folder) if f.endswith(".txt")]
 left_cols = [f"L{i}" for i in range(1, 9)]
 right_cols = [f"R{i}" for i in range(1, 9)]
-columns = ["time"] + left_cols + right_cols + ["L_sum", "R_sum"]
-df.columns = columns
-
-# Filter out air phase
-df = df[(df["L_sum"] + df["R_sum"]) > 0]
-
-# =========================
-# 2. CORRELATION HEATMAPS
-# =========================
 fsr_cols = left_cols + right_cols
-plt.figure(figsize=(12, 10))
-sns.heatmap(df[fsr_cols].corr(), cmap="coolwarm")
-plt.title("FSR Correlation Matrix (Both Feet)")
-plt.show()
-
-plt.figure(figsize=(6, 5))
-sns.heatmap(df[left_cols].corr(), cmap="coolwarm")
-plt.title("Left Foot Correlation")
-plt.show()
-
-plt.figure(figsize=(6, 5))
-sns.heatmap(df[right_cols].corr(), cmap="coolwarm")
-plt.title("Right Foot Correlation")
-plt.show()
-
 
 # =========================
-# 3. PCA for Sensor Selection
+# 4. PCA FUNCTION
 # =========================
-def pca_analysis(sensor_cols, foot_name="Left"):
+def pca_analysis(sensor_cols, foot_name, df_used):
     scaler = StandardScaler()
-    X = scaler.fit_transform(df[sensor_cols])
+    X = scaler.fit_transform(df_used[sensor_cols])
     pca = PCA()
     pca.fit(X)
-
-    explained = pca.explained_variance_ratio_
-    cumulative = np.cumsum(explained)
+    cumulative = np.cumsum(pca.explained_variance_ratio_)
 
     # Plot cumulative variance
     plt.figure()
@@ -67,72 +55,70 @@ def pca_analysis(sensor_cols, foot_name="Left"):
     plt.grid()
     plt.show()
 
-    # Automatic interpretation
+    # Components for 90% variance
     for i, val in enumerate(cumulative):
         if val >= 0.9:
-            print(f"👉 {foot_name} Foot: {i + 1} components explain 90% variance")
+            print(f"👉 {foot_name}: {i+1} components explain 90% variance")
             break
 
-    # Compute sensor importance
+    # Sensor importance
     top_pcs = 3
     loadings = np.abs(pca.components_[:top_pcs, :])
-    sensor_importance = loadings.sum(axis=0)
-    num_sensors_to_keep = 4
-    top_sensor_indices = np.argsort(sensor_importance)[-num_sensors_to_keep:]
-    top_sensors = [sensor_cols[i] for i in top_sensor_indices]
-    print(f"Recommended sensors to keep ({foot_name}): {top_sensors}")
-
+    importance = loadings.sum(axis=0)
+    top_idx = np.argsort(importance)[-4:]
+    top_sensors = [sensor_cols[i] for i in top_idx]
+    print(f"Recommended sensors ({foot_name}): {top_sensors}")
     return top_sensors
 
-
-top_sensors_L = pca_analysis(left_cols, "Left")
-top_sensors_R = pca_analysis(right_cols, "Right")
-
-
 # =========================
-# 4. SENSOR RECONSTRUCTION
+# 5. RECONSTRUCTION FUNCTION
 # =========================
-def reconstruct_sensors(all_sensors, top_sensors, foot_name="Left"):
-    discarded = [s for s in all_sensors if s not in top_sensors]
-    X_keep = df[top_sensors].values
-    Y_discard = df[discarded].values
+def reconstruct_full(all_cols, top_sensors, df_train, df_test, foot_name, smoothing_window=5):
+    discarded = [c for c in all_cols if c not in top_sensors]
 
-    # Train/test split
-    X_train, X_test, Y_train, Y_test = train_test_split(
-        X_keep, Y_discard, test_size=0.2, random_state=42
-    )
+    X_train = df_train[top_sensors].values
+    Y_train = df_train[discarded].values
 
-    # Extra Trees regression
+    X_test = df_test[top_sensors].values
+    Y_test = df_test[discarded].values
+
+    # Train model
     model = ExtraTreesRegressor(n_estimators=100, random_state=42)
     model.fit(X_train, Y_train)
     Y_pred = model.predict(X_test)
 
+    # Apply smoothing
+    Y_pred_smooth = uniform_filter1d(Y_pred, size=smoothing_window, axis=0)
+
     # Metrics
-    mse = mean_squared_error(Y_test, Y_pred)
-    r2 = r2_score(Y_test, Y_pred)
-    mae = mean_absolute_error(Y_test, Y_pred)
-    print(f"{foot_name} Foot Reconstruction - MSE: {mse:.2f}, MAE: {mae:.2f}, R2: {r2:.3f}")
+    mse = mean_squared_error(Y_test, Y_pred_smooth)
+    mae = mean_absolute_error(Y_test, Y_pred_smooth)
+    r2 = r2_score(Y_test, Y_pred_smooth)
+
+    print(f"\n{foot_name} Foot Results (Smoothed, window={smoothing_window}):")
+    print(f"MSE: {mse:.2f}, MAE: {mae:.2f}, R2: {r2:.3f}")
 
     # Correlation per sensor
-    corrs = [np.corrcoef(Y_test[:, i], Y_pred[:, i])[0, 1] for i in range(Y_test.shape[1])]
-    for i, c in enumerate(corrs):
-        print(f"Sensor {discarded[i]} correlation: {c:.3f}")
+    corrs = [np.corrcoef(Y_test[:, i], Y_pred_smooth[:, i])[0,1] for i in range(Y_test.shape[1])]
+    for i, sensor in enumerate(discarded):
+        print(f"{sensor} correlation: {corrs[i]:.3f}")
 
-    # Visualizations
-    # 1. Original vs Reconstructed Time Series
+    # =========================
+    # GRAPHS
+    # 1. Original vs Reconstructed
     plt.figure(figsize=(12, 6))
     for i in range(Y_test.shape[1]):
         plt.plot(Y_test[:, i], label=f"Original {discarded[i]}")
-        plt.plot(Y_pred[:, i], alpha=0.6, linestyle='--', label=f"Reconstructed {discarded[i]}")
+        plt.plot(Y_pred_smooth[:, i], linestyle='--', alpha=0.6, label=f"Reconstructed {discarded[i]}")
     plt.title(f"{foot_name} Foot Sensor Reconstruction")
     plt.xlabel("Sample Index")
     plt.ylabel("FSR Value")
     plt.legend()
     plt.show()
 
-    # 2. Error Over Time
-    error = Y_test - Y_pred
+    # 2. Error over time
     plt.figure(figsize=(12, 4))
+    error = Y_test - Y_pred_smooth
     for i in range(error.shape[1]):
         plt.plot(error[:, i], label=f"Error {discarded[i]}")
     plt.axhline(0, color='black', linestyle='--')
@@ -142,9 +128,9 @@ def reconstruct_sensors(all_sensors, top_sensors, foot_name="Left"):
     plt.legend()
     plt.show()
 
-    # 3. Scatter Original vs Reconstructed (first sensor)
+    # 3. Scatter plot first sensor
     plt.figure(figsize=(6, 6))
-    plt.scatter(Y_test[:, 0], Y_pred[:, 0], alpha=0.5)
+    plt.scatter(Y_test[:, 0], Y_pred_smooth[:, 0], alpha=0.5)
     plt.plot([Y_test[:, 0].min(), Y_test[:, 0].max()],
              [Y_test[:, 0].min(), Y_test[:, 0].max()], 'r--')
     plt.xlabel(f"Original {discarded[0]}")
@@ -152,55 +138,60 @@ def reconstruct_sensors(all_sensors, top_sensors, foot_name="Left"):
     plt.title(f"{foot_name} Foot {discarded[0]}: Original vs Reconstructed")
     plt.show()
 
-    # 4. Correlation Heatmap (original vs reconstructed)
-    corr_matrix = np.corrcoef(Y_test.T, Y_pred.T)[:Y_test.shape[1], Y_test.shape[1]:]
+    # 4. Correlation heatmap
+    corr_matrix = np.corrcoef(Y_test.T, Y_pred_smooth.T)[:Y_test.shape[1], Y_test.shape[1]:]
     plt.figure(figsize=(8, 6))
-    sns.heatmap(corr_matrix, annot=True, cmap="coolwarm",
-                xticklabels=discarded, yticklabels=discarded)
+    sns.heatmap(corr_matrix, annot=True, cmap="coolwarm", xticklabels=discarded, yticklabels=discarded)
     plt.xlabel("Reconstructed Sensors")
     plt.ylabel("Original Sensors")
     plt.title(f"{foot_name} Foot Original vs Reconstructed Correlation")
     plt.show()
 
-    # =========================
-    # 5. 1000-SAMPLE SNIPPET (Visualization Only)
-    # =========================
-
-    print(f"\n📊 {foot_name} Foot - 1000 Sample Snippet Visualization")
-
+    # 5. 100-sample snippet
     snippet_len = min(100, len(Y_test))
-
+    print(f"\n📊 {foot_name} Foot - 100 Sample Snippet Visualization")
     for i, sensor in enumerate(discarded):
         plt.figure(figsize=(10, 4))
-
-        plt.plot(
-            Y_test[:snippet_len, i],
-            label="Original",
-            linewidth=2
-        )
-
-        plt.plot(
-            Y_pred[:snippet_len, i],
-            linestyle="--",
-            label="Reconstructed",
-            linewidth=2
-        )
-
-        # correlation for snippet
-        corr = np.corrcoef(
-            Y_test[:snippet_len, i],
-            Y_pred[:snippet_len, i]
-        )[0, 1]
-
-        plt.title(f"{foot_name} {sensor} (First {snippet_len} Samples) | Corr={corr:.3f}")
+        plt.plot(Y_test[:snippet_len, i], label="Original", linewidth=2)
+        plt.plot(Y_pred_smooth[:snippet_len, i], linestyle="--", label="Reconstructed (Smoothed)", linewidth=2)
+        corr = np.corrcoef(Y_test[:snippet_len, i], Y_pred_smooth[:snippet_len, i])[0, 1]
+        plt.title(f"{foot_name} {sensor} | Corr={corr:.3f}")
         plt.xlabel("Sample Index")
         plt.ylabel("FSR Value")
         plt.legend()
         plt.grid()
-
         plt.show()
 
+# =========================
+# 6. LOOP THROUGH ALL FILES (Leave-One-Out)
+# =========================
+for test_file in all_files:
+    print(f"\n====================\nTesting on file: {test_file}\n====================")
+    train_files = [f for f in all_files if f != test_file]
+    train_dfs = [preprocess(pd.read_csv(os.path.join(data_folder, f), sep=r"\s+", header=None)) for f in train_files]
+    df_train = pd.concat(train_dfs, ignore_index=True)
+    df_test = preprocess(pd.read_csv(os.path.join(data_folder, test_file), sep=r"\s+", header=None))
 
-reconstruct_sensors(left_cols, top_sensors_L, "Left")
-reconstruct_sensors(right_cols, top_sensors_R, "Right")
+    # Correlation heatmaps on training data
+    plt.figure(figsize=(12, 10))
+    sns.heatmap(df_train[fsr_cols].corr(), cmap="coolwarm")
+    plt.title(f"FSR Correlation Matrix (Both Feet) - Training Data (excluding {test_file})")
+    plt.show()
 
+    plt.figure(figsize=(6, 5))
+    sns.heatmap(df_train[left_cols].corr(), cmap="coolwarm")
+    plt.title(f"Left Foot Correlation - Training Data (excluding {test_file})")
+    plt.show()
+
+    plt.figure(figsize=(6, 5))
+    sns.heatmap(df_train[right_cols].corr(), cmap="coolwarm")
+    plt.title(f"Right Foot Correlation - Training Data (excluding {test_file})")
+    plt.show()
+
+    # PCA
+    top_L = pca_analysis(left_cols, "Left", df_train)
+    top_R = pca_analysis(right_cols, "Right", df_train)
+
+    # Reconstruction & full graphs
+    reconstruct_full(left_cols, top_L, df_train, df_test, "Left", smoothing_window=15)
+    reconstruct_full(right_cols, top_R, df_train, df_test, "Right", smoothing_window=15)
