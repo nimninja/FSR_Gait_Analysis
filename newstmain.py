@@ -614,8 +614,157 @@ def render_patient_form(form_key):
     return submitted, patient_info
 
 
-# ── Three top-level tabs ────────────────────────────────────────────────────
-tab1, tab2, tab3 = st.tabs(["File Analysis", "Continuous Collection", "Patient Tracking"])
+# ── Four top-level tabs ─────────────────────────────────────────────────────
+tab0, tab1, tab2, tab3 = st.tabs(["Dashboard", "File Analysis", "Live Continuous Collection", "Patient Tracking"])
+
+
+# ── TAB 0: Dashboard ─────────────────────────────────────────────────────────
+with tab0:
+    st.markdown('<p class="section-header">Walk Session History</p>', unsafe_allow_html=True)
+    dash_name = st.text_input("Patient Name", placeholder="Doe, John", key="dash_patient_name")
+
+    def _fmt(v, decimals=2):
+        try:    return f"{float(v):.{decimals}f}"
+        except: return "N/A"
+
+    if dash_name.strip():
+        dbname          = get_database()
+        collection_name = dbname["patients"]
+        patient_doc     = collection_name.find_one({"patient_name": dash_name.strip()})
+
+        if patient_doc is None:
+            st.warning("Patient not found.")
+        else:
+            all_sessions = patient_doc.get("sessions", [])
+            valid_sessions = [
+                s for s in all_sessions
+                if isinstance(s.get("timestamp"), datetime.datetime)
+            ]
+
+            if not valid_sessions:
+                st.info(f"No walks recorded for **{dash_name.strip()}**.")
+            else:
+                # Group by date, most recent date first
+                from collections import defaultdict
+                by_date = defaultdict(list)
+                for s in valid_sessions:
+                    by_date[s["timestamp"].date()].append(s)
+                sorted_dates = sorted(by_date.keys(), reverse=True)
+
+                today = datetime.date.today()
+                total_walks = len(valid_sessions)
+                st.markdown(
+                    f"<p style='color:#9ca3af;font-size:0.95rem;margin-bottom:1.5rem;'>"
+                    f"<strong style='color:#60a5fa'>{total_walks}</strong> walk{'s' if total_walks != 1 else ''} "
+                    f"across <strong style='color:#60a5fa'>{len(sorted_dates)}</strong> "
+                    f"day{'s' if len(sorted_dates) != 1 else ''} on record</p>",
+                    unsafe_allow_html=True,
+                )
+
+                for date in sorted_dates:
+                    sessions_on_date = sorted(by_date[date], key=lambda s: s["timestamp"])
+                    n      = len(sessions_on_date)
+                    is_today = date == today
+
+                    if is_today:
+                        date_label = f"📅 Today — {date.strftime('%B %d, %Y')}"
+                    else:
+                        date_label = f"📅 {date.strftime('%B %d, %Y')}"
+
+                    # Count PD vs Control for the day summary badge
+                    pd_count  = sum(1 for s in sessions_on_date if s.get("blended_label") == "PD")
+                    ctl_count = n - pd_count
+                    day_badge = ""
+                    if pd_count > 0:
+                        day_badge += f"  🔴 {pd_count} PD"
+                    if ctl_count > 0:
+                        day_badge += f"  🟢 {ctl_count} Control"
+
+                    st.markdown(
+                        f"<div style='background:#0f1b2d;border:1px solid #1e3a5f;border-radius:12px;"
+                        f"padding:0.8rem 1.2rem;margin:1rem 0 0.4rem 0;'>"
+                        f"<span style='color:#93c5fd;font-weight:700;font-size:1.05rem'>{date_label}</span>"
+                        f"<span style='color:#9ca3af;font-size:0.88rem;margin-left:1rem'>"
+                        f"{n} walk{'s' if n != 1 else ''}{day_badge}</span>"
+                        f"</div>",
+                        unsafe_allow_html=True,
+                    )
+
+                    for idx, session in enumerate(sessions_on_date):
+                        ts        = session["timestamp"]
+                        label     = "PD" if session.get("blended_label") == "PD" else "Control"
+                        prob      = session.get("blended_prob")
+                        severity  = session.get("severity") or "N/A"
+                        med_state = session.get("medication_state", "N/A")
+                        test_type = session.get("test_type", "N/A")
+                        is_pd     = label == "PD"
+
+                        prob_str   = f"{prob*100:.1f}%" if prob is not None else "N/A"
+                        header_str = (
+                            f"🕐 {ts.strftime('%H:%M:%S')}  ·  "
+                            f"{'🔴' if is_pd else '🟢'} {label}  ·  "
+                            f"PD Prob: {prob_str}  ·  "
+                            f"Med: {med_state}"
+                        )
+
+                        with st.expander(f"Walk {idx + 1}  —  {header_str}", expanded=False):
+
+                            # ── Top row: key metrics ───────────────────────
+                            m1, m2, m3, m4 = st.columns(4)
+                            m1.metric("Prediction", label,     delta=f"{prob_str} probability")
+                            m2.metric("Severity",   severity)
+                            m3.metric("Medication", med_state)
+                            m4.metric("Test Type",  test_type)
+
+                            st.markdown("---")
+
+                            # ── COP spatial features ───────────────────────
+                            st.markdown(
+                                "<p style='color:#60a5fa;font-weight:700;font-size:0.95rem;"
+                                "text-transform:uppercase;letter-spacing:1px;margin-bottom:0.5rem'>"
+                                "Center of Pressure — Spatial</p>",
+                                unsafe_allow_html=True,
+                            )
+                            c1, c2, c3, c4, c5, c6 = st.columns(6)
+                            c1.metric("Std X (mm)",       _fmt(session.get("std_x")))
+                            c2.metric("Std Y (mm)",       _fmt(session.get("std_y")))
+                            c3.metric("RMS X (mm)",       _fmt(session.get("rms_x")))
+                            c4.metric("Mean Y (mm)",      _fmt(session.get("mean_y")))
+                            c5.metric("Range Y (mm)",     _fmt(session.get("range_y")))
+                            c6.metric("Path Length (mm)", _fmt(session.get("path_length")))
+
+                            st.markdown("&nbsp;", unsafe_allow_html=True)
+
+                            # ── Gait dynamics ──────────────────────────────
+                            st.markdown(
+                                "<p style='color:#60a5fa;font-weight:700;font-size:0.95rem;"
+                                "text-transform:uppercase;letter-spacing:1px;margin-bottom:0.5rem'>"
+                                "Gait Dynamics</p>",
+                                unsafe_allow_html=True,
+                            )
+                            d1, d2, d3, d4 = st.columns(4)
+                            d1.metric("Mean Velocity (mm/s)", _fmt(session.get("mean_velocity")))
+                            d2.metric("Max Velocity (mm/s)",  _fmt(session.get("max_velocity")))
+                            d3.metric("Velocity Std (mm/s)",  _fmt(session.get("std_velocity")))
+                            d4.metric("Jerk Std",             _fmt(session.get("jerk_std")))
+
+                            st.markdown("&nbsp;", unsafe_allow_html=True)
+
+                            # ── Model breakdown ────────────────────────────
+                            st.markdown(
+                                "<p style='color:#60a5fa;font-weight:700;font-size:0.95rem;"
+                                "text-transform:uppercase;letter-spacing:1px;margin-bottom:0.5rem'>"
+                                "Model Breakdown</p>",
+                                unsafe_allow_html=True,
+                            )
+                            mb1, mb2, mb3 = st.columns(3)
+                            pd_prob_val = session.get("pd_prob")
+                            xgb_lbl     = session.get("xgb_label", "N/A")
+                            mb1.metric("Binary Model",  f"{pd_prob_val*100:.1f}%" if pd_prob_val is not None else "N/A")
+                            mb2.metric("XGBoost Label", xgb_lbl)
+                            mb3.metric("Blended Prob",  prob_str)
+
+                            st.caption(f"Recorded at {ts.strftime('%Y-%m-%d %H:%M:%S')}  ·  Source: {test_type}")
 
 
 # ── TAB 1: Upload gait file ─────────────────────────────────────────────────
@@ -991,7 +1140,7 @@ with tab3:
                     fig.update_yaxes(gridcolor=_GRID_COLOR, color=_AXIS_COLOR)
                     st.plotly_chart(fig, use_container_width=True)
 
-                st.markdown('<p class="section-header">Centre of Pressure — Spatial</p>', unsafe_allow_html=True)
+                st.markdown('<p class="section-header">Center of Pressure — Spatial</p>', unsafe_allow_html=True)
                 col1, col2, col3 = st.columns(3)
                 for idx, (feat, label, color) in enumerate([
                     ("std_x",       "COP Std X (mm)",   "#1f77b4"),
