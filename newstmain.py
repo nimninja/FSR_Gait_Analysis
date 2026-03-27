@@ -471,8 +471,11 @@ def _session_label(s):
 
 
 def _session_prob(s):
-    """Return PD probability from a session dict."""
-    return s.get("pd_prob")
+    """Return PD probability from a session dict (backward-compat with old blended_prob)."""
+    v = s.get("pd_prob")
+    if v is not None:
+        return v
+    return s.get("blended_prob")
 # ─────────────────────────────────────────────────────────────────────────────
 
 
@@ -818,10 +821,8 @@ def generate_day_pdf(patient_doc, sessions_on_date, date):
 # ── Four top-level tabs ─────────────────────────────────────────────────────
 tab0, tab1, tab2, tab3 = st.tabs(["🏠 Dashboard", "📂 Gait Analysis", "📡 Live Sensor Collection", "👤 Patient Tracking"])
 
-
 # ── TAB 0: Dashboard ─────────────────────────────────────────────────────────
 with tab0:
-    st.markdown('<p class="section-header">Walk Session History</p>', unsafe_allow_html=True)
     dash_name = st.text_input("Patient Name", placeholder="Doe, John", key="dash_patient_name")
 
     def _fmt(v, decimals=2):
@@ -845,35 +846,147 @@ with tab0:
             if not valid_sessions:
                 st.info(f"No walks recorded for **{dash_name.strip()}**.")
             else:
-                # Group by date, most recent date first
                 from collections import defaultdict
                 by_date = defaultdict(list)
                 for s in valid_sessions:
                     by_date[s["timestamp"].date()].append(s)
                 sorted_dates = sorted(by_date.keys(), reverse=True)
 
-                today = datetime.date.today()
+                today       = datetime.date.today()
                 total_walks = len(valid_sessions)
                 st.markdown(
                     f"<p style='color:#9ca3af;font-size:0.95rem;margin-bottom:1.5rem;'>"
-                    f"<strong style='color:#60a5fa'>{total_walks}</strong> walk{'s' if total_walks != 1 else ''} "
-                    f"across <strong style='color:#60a5fa'>{len(sorted_dates)}</strong> "
+                    f"<strong style='color:#60a5fa'>{total_walks}</strong> "
+                    f"walk{'s' if total_walks != 1 else ''} across "
+                    f"<strong style='color:#60a5fa'>{len(sorted_dates)}</strong> "
                     f"day{'s' if len(sorted_dates) != 1 else ''} on record</p>",
+                    unsafe_allow_html=True,
+                )
+                # ══════════════════════════════════════════════════════════
+                # 1.  CALENDAR HEATMAP
+                # ══════════════════════════════════════════════════════════
+                st.markdown(
+                    '<p class="section-header">📅 Walk Activity Calendar</p>',
+                    unsafe_allow_html=True,
+                )
+
+                # Per-day walk counts
+                date_walk_count = {d: len(sess_d) for d, sess_d in by_date.items()}
+                max_walks = max(date_walk_count.values()) if date_walk_count else 1
+
+                all_dates_sorted = sorted(by_date.keys())
+                first_date = all_dates_sorted[0]
+                last_date  = max(all_dates_sorted[-1], today)
+
+                # Align to week boundaries (Monday start)
+                start_monday = first_date - datetime.timedelta(days=first_date.weekday())
+                end_sunday   = last_date + datetime.timedelta(days=(6 - last_date.weekday()))
+                num_weeks    = ((end_sunday - start_monday).days + 1) // 7
+
+                y_labels   = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+                z          = np.full((7, num_weeks), np.nan)
+                hover_text = [["" for _ in range(num_weeks)] for _ in range(7)]
+
+                cur = start_monday
+                while cur <= end_sunday:
+                    w = (cur - start_monday).days // 7
+                    d = cur.weekday()
+                    if cur in date_walk_count:
+                        z[d][w] = date_walk_count[cur]
+                        nw = date_walk_count[cur]
+                        hover_text[d][w] = (
+                            f"{cur.strftime('%b %d, %Y')}<br>"
+                            f"{nw} walk{'s' if nw != 1 else ''}"
+                        )
+                    elif cur <= today:
+                        z[d][w] = 0
+                        hover_text[d][w] = f"{cur.strftime('%b %d, %Y')}<br>No walks"
+                    cur += datetime.timedelta(days=1)
+
+                # Month labels along the top
+                x_labels = [""] * num_weeks
+                for w in range(num_weeks):
+                    ws = start_monday + datetime.timedelta(weeks=w)
+                    for dd in range(7):
+                        day = ws + datetime.timedelta(days=dd)
+                        if day.day <= 7:
+                            x_labels[w] = (
+                                day.strftime("%b '%y") if (day.month == 1 or w == 0)
+                                else day.strftime("%b")
+                            )
+                            break
+
+                fig_cal = go.Figure(data=go.Heatmap(
+                    z=z,
+                    x=list(range(num_weeks)),
+                    y=y_labels,
+                    text=hover_text,
+                    hovertemplate="%{text}<extra></extra>",
+                    colorscale=[
+                        [0.0, "#1a1a2e"],
+                        [0.01, "#1a1a2e"],
+                        [0.02, "#1e3a5f"],
+                        [0.5,  "#3b82f6"],
+                        [1.0,  "#60a5fa"],
+                    ],
+                    zmin=0,
+                    zmax=max(max_walks, 1),
+                    xgap=3,
+                    ygap=3,
+                    showscale=False,
+                    hoverongaps=False,
+                ))
+                fig_cal.update_layout(
+                    xaxis=dict(
+                        tickvals=[i for i in range(num_weeks) if x_labels[i]],
+                        ticktext=[x_labels[i] for i in range(num_weeks) if x_labels[i]],
+                        side="top",
+                        showgrid=False,
+                        color=_AXIS_COLOR,
+                    ),
+                    yaxis=dict(
+                        autorange="reversed",
+                        showgrid=False,
+                        color=_AXIS_COLOR,
+                    ),
+                    height=200,
+                    **_dark_layout(margin=dict(t=40, b=10, l=50, r=20)),
+                )
+                st.plotly_chart(fig_cal, use_container_width=True)
+
+                # Simple legend
+                st.markdown(
+                    "<p style='text-align:center;color:#9ca3af;font-size:0.8rem;"
+                    "margin-top:-0.5rem'>"
+                    "Darker = no walks  ·  Brighter = more walks that day</p>",
+                    unsafe_allow_html=True,
+                )
+
+                # ══════════════════════════════════════════════════════════
+                # 2.  WALK SESSION HISTORY  (existing)
+                # ══════════════════════════════════════════════════════════
+                st.markdown(
+                    '<p class="section-header">Walk Session History</p>',
                     unsafe_allow_html=True,
                 )
 
                 for date in sorted_dates:
-                    sessions_on_date = sorted(by_date[date], key=lambda s: s["timestamp"])
-                    n      = len(sessions_on_date)
+                    sessions_on_date = sorted(
+                        by_date[date], key=lambda s: s["timestamp"]
+                    )
+                    n        = len(sessions_on_date)
                     is_today = date == today
 
-                    if is_today:
-                        date_label = f"📅 Today — {date.strftime('%B %d, %Y')}"
-                    else:
-                        date_label = f"📅 {date.strftime('%B %d, %Y')}"
+                    date_label = (
+                        f"📅 Today — {date.strftime('%B %d, %Y')}"
+                        if is_today
+                        else f"📅 {date.strftime('%B %d, %Y')}"
+                    )
 
-                    # Count PD vs Control for the day summary badge
-                    pd_count  = sum(1 for s in sessions_on_date if _session_label(s) == "PD")
+                    pd_count  = sum(
+                        1 for s in sessions_on_date
+                        if _session_label(s) == "PD"
+                    )
                     ctl_count = n - pd_count
                     day_badge = ""
                     if pd_count > 0:
@@ -882,25 +995,32 @@ with tab0:
                         day_badge += f"  🟢 {ctl_count} Control"
 
                     st.markdown(
-                        f"<div style='background:#0f1b2d;border:1px solid #1e3a5f;border-radius:12px;"
-                        f"padding:0.8rem 1.2rem;margin:1rem 0 0.4rem 0;'>"
-                        f"<span style='color:#93c5fd;font-weight:700;font-size:1.05rem'>{date_label}</span>"
-                        f"<span style='color:#9ca3af;font-size:0.88rem;margin-left:1rem'>"
+                        f"<div style='background:#0f1b2d;border:1px solid #1e3a5f;"
+                        f"border-radius:12px;padding:0.8rem 1.2rem;"
+                        f"margin:1rem 0 0.4rem 0;'>"
+                        f"<span style='color:#93c5fd;font-weight:700;"
+                        f"font-size:1.05rem'>{date_label}</span>"
+                        f"<span style='color:#9ca3af;font-size:0.88rem;"
+                        f"margin-left:1rem'>"
                         f"{n} walk{'s' if n != 1 else ''}{day_badge}</span>"
                         f"</div>",
                         unsafe_allow_html=True,
                     )
 
-                    # ── PDF export button for this day ─────────────────────
-                    pdf_bytes = generate_day_pdf(patient_doc, sessions_on_date, date)
+                    pdf_bytes = generate_day_pdf(
+                        patient_doc, sessions_on_date, date
+                    )
                     st.download_button(
                         label=f"📄 Export {date.strftime('%b %d')} as PDF",
                         data=pdf_bytes,
-                        file_name=f"GaitSense_{dash_name.strip().replace(' ', '_')}_{date.strftime('%Y%m%d')}.pdf",
+                        file_name=(
+                            f"GaitSense_"
+                            f"{dash_name.strip().replace(' ', '_')}_"
+                            f"{date.strftime('%Y%m%d')}.pdf"
+                        ),
                         mime="application/pdf",
                         key=f"pdf_{date.isoformat()}",
                     )
-                    # ──────────────────────────────────────────────────────
 
                     for idx, session in enumerate(sessions_on_date):
                         ts        = session["timestamp"]
@@ -911,7 +1031,10 @@ with tab0:
                         test_type = session.get("test_type", "N/A")
                         is_pd     = label == "PD"
 
-                        prob_str   = f"{prob*100:.1f}%" if prob is not None else "N/A"
+                        prob_str = (
+                            f"{prob*100:.1f}%"
+                            if prob is not None else "N/A"
+                        )
                         header_str = (
                             f"🕐 {ts.strftime('%H:%M:%S')}  ·  "
                             f"{'🔴' if is_pd else '🟢'} {label}  ·  "
@@ -919,50 +1042,508 @@ with tab0:
                             f"Med: {med_state}"
                         )
 
-                        with st.expander(f"Walk {idx + 1}  —  {header_str}", expanded=False):
-
-                            # ── Top row: key metrics ───────────────────────
+                        with st.expander(
+                            f"Walk {idx + 1}  —  {header_str}",
+                            expanded=False,
+                        ):
                             m1, m2, m3, m4 = st.columns(4)
-                            m1.metric("Prediction", label,     delta=f"{prob_str} probability")
+                            m1.metric(
+                                "Prediction", label,
+                                delta=f"{prob_str} probability",
+                            )
                             m2.metric("Severity",   severity)
                             m3.metric("Medication", med_state)
                             m4.metric("Test Type",  test_type)
 
                             st.markdown("---")
 
-                            # ── COP spatial features ───────────────────────
                             st.markdown(
-                                "<p style='color:#60a5fa;font-weight:700;font-size:0.95rem;"
-                                "text-transform:uppercase;letter-spacing:1px;margin-bottom:0.5rem'>"
+                                "<p style='color:#60a5fa;font-weight:700;"
+                                "font-size:0.95rem;text-transform:uppercase;"
+                                "letter-spacing:1px;margin-bottom:0.5rem'>"
                                 "Center of Pressure — Spatial</p>",
                                 unsafe_allow_html=True,
                             )
                             c1, c2, c3, c4, c5, c6 = st.columns(6)
-                            c1.metric("Std X (mm)",       _fmt(session.get("std_x")))
-                            c2.metric("Std Y (mm)",       _fmt(session.get("std_y")))
-                            c3.metric("RMS X (mm)",       _fmt(session.get("rms_x")))
-                            c4.metric("Mean Y (mm)",      _fmt(session.get("mean_y")))
-                            c5.metric("Range Y (mm)",     _fmt(session.get("range_y")))
-                            c6.metric("Path Length (mm)", _fmt(session.get("path_length")))
+                            c1.metric("Std X (mm)",
+                                      _fmt(session.get("std_x")))
+                            c2.metric("Std Y (mm)",
+                                      _fmt(session.get("std_y")))
+                            c3.metric("RMS X (mm)",
+                                      _fmt(session.get("rms_x")))
+                            c4.metric("Mean Y (mm)",
+                                      _fmt(session.get("mean_y")))
+                            c5.metric("Range Y (mm)",
+                                      _fmt(session.get("range_y")))
+                            c6.metric("Path Length (mm)",
+                                      _fmt(session.get("path_length")))
 
                             st.markdown("&nbsp;", unsafe_allow_html=True)
 
-                            # ── Gait dynamics ──────────────────────────────
                             st.markdown(
-                                "<p style='color:#60a5fa;font-weight:700;font-size:0.95rem;"
-                                "text-transform:uppercase;letter-spacing:1px;margin-bottom:0.5rem'>"
+                                "<p style='color:#60a5fa;font-weight:700;"
+                                "font-size:0.95rem;text-transform:uppercase;"
+                                "letter-spacing:1px;margin-bottom:0.5rem'>"
                                 "Gait Dynamics</p>",
                                 unsafe_allow_html=True,
                             )
                             d1, d2, d3, d4 = st.columns(4)
-                            d1.metric("Mean Velocity (mm/s)", _fmt(session.get("mean_velocity")))
-                            d2.metric("Max Velocity (mm/s)",  _fmt(session.get("max_velocity")))
-                            d3.metric("Velocity Std (mm/s)",  _fmt(session.get("std_velocity")))
-                            d4.metric("Jerk Std",             _fmt(session.get("jerk_std")))
+                            d1.metric("Mean Velocity (mm/s)",
+                                      _fmt(session.get("mean_velocity")))
+                            d2.metric("Max Velocity (mm/s)",
+                                      _fmt(session.get("max_velocity")))
+                            d3.metric("Velocity Std (mm/s)",
+                                      _fmt(session.get("std_velocity")))
+                            d4.metric("Jerk Std",
+                                      _fmt(session.get("jerk_std")))
 
-                            st.caption(f"Recorded at {ts.strftime('%Y-%m-%d %H:%M:%S')}  ·  Source: {test_type}")
+                            st.caption(
+                                f"Recorded at "
+                                f"{ts.strftime('%Y-%m-%d %H:%M:%S')}  ·  "
+                                f"Source: {test_type}"
+                            )
 
+                # ══════════════════════════════════════════════════════════
+                # 3.  SIDE-BY-SIDE SESSION COMPARISON
+                # ══════════════════════════════════════════════════════════
+                if len(valid_sessions) >= 2:
+                    st.markdown("---")
+                    st.markdown(
+                        '<p class="section-header">'
+                        '🔍 Session Comparison</p>',
+                        unsafe_allow_html=True,
+                    )
+                    st.caption(
+                        "Select any two walks to compare metrics side "
+                        "by side. Delta shows change from A → B."
+                    )
 
+                    sorted_sessions = sorted(
+                        valid_sessions, key=lambda s: s["timestamp"]
+                    )
+
+                    # Build human-readable option labels
+                    session_labels = []
+                    for i, s in enumerate(sorted_sessions):
+                        ts  = s["timestamp"]
+                        lbl = _session_label(s)
+                        p   = _session_prob(s)
+                        ps  = f"{p*100:.0f}%" if p is not None else "N/A"
+                        session_labels.append(
+                            f"Walk {i+1} — "
+                            f"{ts.strftime('%Y-%m-%d %H:%M')} — "
+                            f"{lbl} ({ps})"
+                        )
+
+                    col_sa, col_sb = st.columns(2)
+                    with col_sa:
+                        sel_a = st.selectbox(
+                            "Session A", session_labels,
+                            index=0, key="cmp_sel_a",
+                        )
+                    with col_sb:
+                        sel_b = st.selectbox(
+                            "Session B", session_labels,
+                            index=min(len(session_labels) - 1, 1),
+                            key="cmp_sel_b",
+                        )
+
+                    idx_a = session_labels.index(sel_a)
+                    idx_b = session_labels.index(sel_b)
+                    s_a   = sorted_sessions[idx_a]
+                    s_b   = sorted_sessions[idx_b]
+
+                    if idx_a == idx_b:
+                        st.warning(
+                            "You selected the same session for both A and B. "
+                            "Pick two different walks to compare."
+                        )
+                    else:
+
+                        # ── Session overview cards ─────────────────────────
+                        def _card_html(session, tag, accent):
+                            ts   = session["timestamp"]
+                            lbl  = _session_label(session)
+                            prob = _session_prob(session)
+                            sev  = session.get("severity") or "N/A"
+                            med  = session.get("medication_state", "N/A")
+                            ps   = (f"{prob*100:.1f}%"
+                                    if prob is not None else "N/A")
+                            lbl_color = (
+                                "#ef4444" if lbl == "PD" else "#22c55e"
+                            )
+                            return (
+                                f"<div style='background:#0f1b2d;"
+                                f"border:2px solid {accent};"
+                                f"border-radius:14px;padding:1.2rem;"
+                                f"text-align:center;"
+                                f"box-shadow:0 4px 18px rgba(0,0,0,0.4)'>"
+                                f"<span style='color:{accent};"
+                                f"font-size:0.82rem;letter-spacing:1.5px;"
+                                f"text-transform:uppercase;"
+                                f"font-weight:700'>{tag}</span><br>"
+                                f"<span style='color:#60a5fa;"
+                                f"font-weight:700;font-size:1.05rem'>"
+                                f"{ts.strftime('%b %d, %Y  %H:%M')}"
+                                f"</span><br>"
+                                f"<span style='color:{lbl_color};"
+                                f"font-weight:800;font-size:1.4rem'>"
+                                f"{lbl}</span>"
+                                f"<span style='color:#9ca3af;"
+                                f"font-size:0.95rem'> · {ps}</span><br>"
+                                f"<span style='color:#9ca3af;"
+                                f"font-size:0.82rem'>"
+                                f"Severity: {sev} · Med: {med}</span>"
+                                f"</div>"
+                            )
+
+                        card_a, card_b = st.columns(2)
+                        with card_a:
+                            st.markdown(
+                                _card_html(s_a, "Session A", "#60a5fa"),
+                                unsafe_allow_html=True,
+                            )
+                        with card_b:
+                            st.markdown(
+                                _card_html(s_b, "Session B", "#fb923c"),
+                                unsafe_allow_html=True,
+                            )
+
+                        st.markdown("&nbsp;", unsafe_allow_html=True)
+
+                        # ── Comparison table ───────────────────────────────
+                        COMPARE_METRICS = [
+                            ("PD Probability",    "pd_prob",
+                             True,  True,  "%"),
+                            ("Severity",          "severity",
+                             None,  False, ""),
+                            ("Std X",             "std_x",
+                             True,  False, "mm"),
+                            ("Std Y",             "std_y",
+                             True,  False, "mm"),
+                            ("RMS X",             "rms_x",
+                             True,  False, "mm"),
+                            ("Mean Y",            "mean_y",
+                             None,  False, "mm"),
+                            ("Range Y",           "range_y",
+                             True,  False, "mm"),
+                            ("Path Length",       "path_length",
+                             True,  False, "mm"),
+                            ("Mean Velocity",     "mean_velocity",
+                             True,  False, "mm/s"),
+                            ("Max Velocity",      "max_velocity",
+                             True,  False, "mm/s"),
+                            ("Velocity Std",      "std_velocity",
+                             True,  False, "mm/s"),
+                            ("Jerk Std",          "jerk_std",
+                             True,  False, ""),
+                            ("Double Support %",  "double_support_pct",
+                             None,  True,  "%"),
+                        ]
+
+                        rows_html = ""
+                        for i, (label, key, higher_is_worse,
+                                is_pct, unit) in enumerate(COMPARE_METRICS):
+                            va = s_a.get(key)
+                            vb = s_b.get(key)
+                            bg = (
+                                "rgba(30,58,95,0.35)"
+                                if i % 2 == 0 else "transparent"
+                            )
+
+                            # Categorical (severity)
+                            if higher_is_worse is None and not is_pct:
+                                va_s = str(va) if va else "N/A"
+                                vb_s = str(vb) if vb else "N/A"
+                                if va_s == vb_s:
+                                    delta_html = (
+                                        "<span style='color:#9ca3af'>—"
+                                        "</span>"
+                                    )
+                                else:
+                                    delta_html = (
+                                        f"<span style='color:#eab308'>"
+                                        f"Changed</span>"
+                                    )
+                                rows_html += (
+                                    f"<tr style='background:{bg}'>"
+                                    f"<td style='padding:8px 12px;"
+                                    f"color:#e2e8f0;font-weight:600'>"
+                                    f"{label}</td>"
+                                    f"<td style='padding:8px 12px;"
+                                    f"color:#60a5fa;text-align:center;"
+                                    f"font-weight:600'>{va_s}</td>"
+                                    f"<td style='padding:8px 12px;"
+                                    f"color:#fb923c;text-align:center;"
+                                    f"font-weight:600'>{vb_s}</td>"
+                                    f"<td style='padding:8px 12px;"
+                                    f"text-align:center'>{delta_html}</td>"
+                                    f"</tr>"
+                                )
+                                continue
+
+                            # Numeric
+                            try:
+                                va_f = float(va)
+                                vb_f = float(vb)
+                            except (TypeError, ValueError):
+                                va_s = "N/A"
+                                vb_s = "N/A"
+                                delta_html = (
+                                    "<span style='color:#9ca3af'>—</span>"
+                                )
+                                rows_html += (
+                                    f"<tr style='background:{bg}'>"
+                                    f"<td style='padding:8px 12px;"
+                                    f"color:#e2e8f0;font-weight:600'>"
+                                    f"{label}"
+                                    f"<span style='color:#4b5563;"
+                                    f"font-size:0.75rem;margin-left:4px'>"
+                                    f"{unit}</span></td>"
+                                    f"<td style='padding:8px 12px;"
+                                    f"color:#60a5fa;text-align:center;"
+                                    f"font-weight:600'>{va_s}</td>"
+                                    f"<td style='padding:8px 12px;"
+                                    f"color:#fb923c;text-align:center;"
+                                    f"font-weight:600'>{vb_s}</td>"
+                                    f"<td style='padding:8px 12px;"
+                                    f"text-align:center'>{delta_html}</td>"
+                                    f"</tr>"
+                                )
+                                continue
+
+                            if is_pct:
+                                va_s = f"{va_f*100:.1f}%"
+                                vb_s = f"{vb_f*100:.1f}%"
+                            else:
+                                va_s = f"{va_f:.2f}"
+                                vb_s = f"{vb_f:.2f}"
+
+                            diff = vb_f - va_f
+                            if abs(diff) < 1e-9:
+                                arrow = "—"
+                                d_color = "#9ca3af"
+                            else:
+                                arrow = "▲" if diff > 0 else "▼"
+                                if higher_is_worse is not None:
+                                    bad = (
+                                        (diff > 0 and higher_is_worse) or
+                                        (diff < 0 and not higher_is_worse)
+                                    )
+                                    d_color = (
+                                        "#ef4444" if bad else "#22c55e"
+                                    )
+                                else:
+                                    d_color = "#9ca3af"
+
+                            pct_chg = (
+                                abs(diff / va_f * 100)
+                                if va_f != 0 else 0
+                            )
+                            if is_pct:
+                                delta_text = (
+                                    f"{arrow} {abs(diff)*100:.1f}pp "
+                                    f"({pct_chg:.0f}%)"
+                                )
+                            else:
+                                delta_text = (
+                                    f"{arrow} {abs(diff):.2f} "
+                                    f"({pct_chg:.0f}%)"
+                                )
+
+                            delta_html = (
+                                f"<span style='color:{d_color};"
+                                f"font-weight:700'>{delta_text}</span>"
+                            )
+
+                            rows_html += (
+                                f"<tr style='background:{bg}'>"
+                                f"<td style='padding:8px 12px;"
+                                f"color:#e2e8f0;font-weight:600'>"
+                                f"{label}"
+                                f"<span style='color:#4b5563;"
+                                f"font-size:0.75rem;margin-left:4px'>"
+                                f"{unit}</span></td>"
+                                f"<td style='padding:8px 12px;"
+                                f"color:#60a5fa;text-align:center;"
+                                f"font-weight:600'>{va_s}</td>"
+                                f"<td style='padding:8px 12px;"
+                                f"color:#fb923c;text-align:center;"
+                                f"font-weight:600'>{vb_s}</td>"
+                                f"<td style='padding:8px 12px;"
+                                f"text-align:center'>{delta_html}</td>"
+                                f"</tr>"
+                            )
+
+                        st.markdown(
+                            f"""
+                            <div style='border-radius:14px;overflow:hidden;
+                                        border:1px solid #1e3a5f;
+                                        box-shadow:0 4px 20px rgba(0,0,0,0.4)'>
+                            <table style='width:100%;border-collapse:collapse'>
+                              <tr style='background:#1e3a5f'>
+                                <th style='padding:10px 12px;color:#93c5fd;
+                                    text-align:left;font-size:0.9rem'>
+                                    Metric</th>
+                                <th style='padding:10px 12px;color:#60a5fa;
+                                    text-align:center;font-size:0.9rem'>
+                                    Session A</th>
+                                <th style='padding:10px 12px;color:#fb923c;
+                                    text-align:center;font-size:0.9rem'>
+                                    Session B</th>
+                                <th style='padding:10px 12px;color:#9ca3af;
+                                    text-align:center;font-size:0.9rem'>
+                                    Change</th>
+                              </tr>
+                              {rows_html}
+                            </table>
+                            </div>
+                            """,
+                            unsafe_allow_html=True,
+                        )
+
+                        st.markdown(
+                            "<p style='color:#4b5563;font-size:0.78rem;"
+                            "margin-top:0.4rem'>"
+                            "🟢 Green = improvement  ·  "
+                            "🔴 Red = deterioration  ·  "
+                            "pp = percentage points</p>",
+                            unsafe_allow_html=True,
+                        )
+
+                        st.markdown("&nbsp;", unsafe_allow_html=True)
+
+                        # ── Radar chart comparison ─────────────────────────
+                        RADAR_METRICS = [
+                            ("Std X", "std_x"),
+                            ("Std Y", "std_y"),
+                            ("RMS X", "rms_x"),
+                            ("Range Y", "range_y"),
+                            ("Dbl Support %", "double_support_pct"),
+                            ("Mean Vel", "mean_velocity"),
+                            ("Max Vel", "max_velocity"),
+                            ("Vel Std", "std_velocity"),
+                            ("Jerk Std", "jerk_std"),
+                        ]
+
+                        # Normalise to [0-1] across patient history
+                        norm_bounds = {}
+                        for _, key in RADAR_METRICS:
+                            vals = []
+                            for s in valid_sessions:
+                                v = s.get(key)
+                                if v is not None:
+                                    try:
+                                        vals.append(float(v))
+                                    except (TypeError, ValueError):
+                                        pass
+                            if vals:
+                                norm_bounds[key] = (min(vals), max(vals))
+                            else:
+                                norm_bounds[key] = (0.0, 1.0)
+
+                        def _norm(session, key):
+                            v = session.get(key)
+                            if v is None:
+                                return 0.0
+                            try:
+                                v = float(v)
+                            except (TypeError, ValueError):
+                                return 0.0
+                            lo, hi = norm_bounds[key]
+                            if hi == lo:
+                                return 0.5
+                            return (v - lo) / (hi - lo)
+
+                        theta_labels = [m[0] for m in RADAR_METRICS]
+                        r_a = [_norm(s_a, m[1]) for m in RADAR_METRICS]
+                        r_b = [_norm(s_b, m[1]) for m in RADAR_METRICS]
+
+                        # Close the polygon
+                        theta_closed = theta_labels + [theta_labels[0]]
+                        r_a_closed   = r_a + [r_a[0]]
+                        r_b_closed   = r_b + [r_b[0]]
+
+                        # Hover: show actual values
+                        def _actual(session, key):
+                            v = session.get(key)
+                            try:
+                                return f"{float(v):.2f}"
+                            except (TypeError, ValueError):
+                                return "N/A"
+
+                        hover_a = [
+                            f"{m[0]}: {_actual(s_a, m[1])}"
+                            for m in RADAR_METRICS
+                        ] + [f"{RADAR_METRICS[0][0]}: "
+                             f"{_actual(s_a, RADAR_METRICS[0][1])}"]
+                        hover_b = [
+                            f"{m[0]}: {_actual(s_b, m[1])}"
+                            for m in RADAR_METRICS
+                        ] + [f"{RADAR_METRICS[0][0]}: "
+                             f"{_actual(s_b, RADAR_METRICS[0][1])}"]
+
+                        fig_radar = go.Figure()
+                        fig_radar.add_trace(go.Scatterpolar(
+                            r=r_a_closed,
+                            theta=theta_closed,
+                            fill="toself",
+                            fillcolor="rgba(96,165,250,0.15)",
+                            line=dict(color="#60a5fa", width=2.5),
+                            marker=dict(size=5),
+                            name="Session A",
+                            text=hover_a,
+                            hovertemplate="%{text}<extra>A</extra>",
+                        ))
+                        fig_radar.add_trace(go.Scatterpolar(
+                            r=r_b_closed,
+                            theta=theta_closed,
+                            fill="toself",
+                            fillcolor="rgba(251,146,60,0.15)",
+                            line=dict(color="#fb923c", width=2.5),
+                            marker=dict(size=5),
+                            name="Session B",
+                            text=hover_b,
+                            hovertemplate="%{text}<extra>B</extra>",
+                        ))
+                        fig_radar.update_layout(
+                            polar=dict(
+                                bgcolor=_CARD_BG,
+                                radialaxis=dict(
+                                    visible=True,
+                                    range=[0, 1],
+                                    showticklabels=False,
+                                    gridcolor=_GRID_COLOR,
+                                ),
+                                angularaxis=dict(
+                                    color=_AXIS_COLOR,
+                                    gridcolor=_GRID_COLOR,
+                                ),
+                            ),
+                            title=dict(
+                                text="Normalised Metric Comparison",
+                                font=dict(size=14, color=_TITLE_COLOR),
+                                x=0.5,
+                            ),
+                            legend=dict(
+                                orientation="h",
+                                y=-0.15,
+                                font=dict(color=_AXIS_COLOR, size=11),
+                            ),
+                            height=440,
+                            **_dark_layout(
+                                margin=dict(t=60, b=60, l=80, r=80)
+                            ),
+                        )
+                        st.plotly_chart(
+                            fig_radar, use_container_width=True
+                        )
+                        st.caption(
+                            "Values normalised to [0–1] based on this "
+                            "patient's historical min/max. "
+                            "Larger area = more extreme values. "
+                            "Hover for actual values."
+                        )
 # ── TAB 1: Upload gait file ─────────────────────────────────────────────────
 with tab1:
     uploaded_file = st.file_uploader("Upload gait .txt file", type=["txt"])
@@ -1337,4 +1918,5 @@ with tab3:
                     display_cols = [c for c in df_long.reset_index().columns if c not in ("_id", "sessions")]
                     st.dataframe(df_long.reset_index()[display_cols], use_container_width=True)
             else:
+                st.info("No sessions recorded for this patient yet.")
                 st.info("No sessions recorded for this patient yet.")
