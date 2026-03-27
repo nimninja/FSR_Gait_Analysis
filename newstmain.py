@@ -614,8 +614,250 @@ def render_patient_form(form_key):
     return submitted, patient_info
 
 
+# ── PDF export helper ────────────────────────────────────────────────────────
+def generate_day_pdf(patient_doc, sessions_on_date, date):
+    """
+    Build a clinical PDF summary for one day's walks and return the raw bytes.
+    Uses reportlab Platypus for a clean, structured layout.
+    """
+    import io
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib import colors
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.lib.units import mm
+    from reportlab.platypus import (
+        SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable, KeepTogether
+    )
+
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buf, pagesize=A4,
+        leftMargin=20*mm, rightMargin=20*mm,
+        topMargin=20*mm, bottomMargin=20*mm,
+    )
+
+    W = A4[0] - 40*mm   # usable width
+
+    # ── Colour palette ────────────────────────────────────────────────────────
+    NAVY      = colors.HexColor("#0f1b2d")
+    BLUE      = colors.HexColor("#1d4ed8")
+    LIGHT_BLUE= colors.HexColor("#60a5fa")
+    MID_GREY  = colors.HexColor("#4b5563")
+    LIGHT_GREY= colors.HexColor("#9ca3af")
+    RED       = colors.HexColor("#ef4444")
+    GREEN     = colors.HexColor("#22c55e")
+    WHITE     = colors.white
+    ROW_ALT   = colors.HexColor("#f0f4ff")
+
+    styles = getSampleStyleSheet()
+
+    def sty(name, **kw):
+        base = styles[name]
+        return ParagraphStyle(name + "_custom", parent=base, **kw)
+
+    title_sty   = sty("Title",   fontSize=22, textColor=NAVY,   spaceAfter=2)
+    sub_sty     = sty("Normal",  fontSize=9,  textColor=LIGHT_GREY, spaceAfter=0)
+    heading_sty = sty("Heading2",fontSize=11, textColor=BLUE,   spaceBefore=10, spaceAfter=4)
+    label_sty   = sty("Normal",  fontSize=8,  textColor=MID_GREY)
+    value_sty   = sty("Normal",  fontSize=9,  textColor=NAVY,   fontName="Helvetica-Bold")
+    small_sty   = sty("Normal",  fontSize=7.5,textColor=LIGHT_GREY)
+    pd_sty      = sty("Normal",  fontSize=10, textColor=RED,    fontName="Helvetica-Bold")
+    ctrl_sty    = sty("Normal",  fontSize=10, textColor=GREEN,  fontName="Helvetica-Bold")
+
+    def _v(session, key, decimals=2):
+        v = session.get(key)
+        try:    return f"{float(v):.{decimals}f}"
+        except: return "N/A"
+
+    story = []
+
+    # ── Header ────────────────────────────────────────────────────────────────
+    patient_name = patient_doc.get("patient_name", "Unknown")
+    age          = patient_doc.get("age", "N/A")
+    gender       = patient_doc.get("gender", "N/A")
+    weight       = patient_doc.get("weight_kg", "N/A")
+    generated_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    story.append(Paragraph("GaitSense Clinical Report", title_sty))
+    story.append(Paragraph(
+        f"Patient: <b>{patient_name}</b> &nbsp;|&nbsp; "
+        f"Age: <b>{age}</b> &nbsp;|&nbsp; "
+        f"Gender: <b>{gender}</b> &nbsp;|&nbsp; "
+        f"Weight: <b>{weight} kg</b>",
+        sub_sty,
+    ))
+    story.append(Paragraph(
+        f"Date: <b>{date.strftime('%B %d, %Y')}</b> &nbsp;|&nbsp; Generated: {generated_at}",
+        sub_sty,
+    ))
+    story.append(Spacer(1, 4*mm))
+    story.append(HRFlowable(width="100%", thickness=1.5, color=BLUE, spaceAfter=4*mm))
+
+    # ── Day summary bar ───────────────────────────────────────────────────────
+    n         = len(sessions_on_date)
+    pd_count  = sum(1 for s in sessions_on_date if s.get("blended_label") == "PD")
+    ctl_count = n - pd_count
+    avg_prob  = None
+    probs = [s.get("blended_prob") for s in sessions_on_date if s.get("blended_prob") is not None]
+    if probs:
+        avg_prob = sum(probs) / len(probs)
+
+    summary_data = [
+        [Paragraph("Total Walks", label_sty), Paragraph("PD Walks", label_sty),
+         Paragraph("Control Walks", label_sty), Paragraph("Avg PD Probability", label_sty)],
+        [Paragraph(str(n), value_sty),
+         Paragraph(str(pd_count), pd_sty if pd_count else value_sty),
+         Paragraph(str(ctl_count), ctrl_sty if ctl_count else value_sty),
+         Paragraph(f"{avg_prob*100:.1f}%" if avg_prob is not None else "N/A", value_sty)],
+    ]
+    summary_table = Table(summary_data, colWidths=[W/4]*4)
+    summary_table.setStyle(TableStyle([
+        ("BACKGROUND",  (0,0), (-1,0), colors.HexColor("#e8f0fe")),
+        ("BACKGROUND",  (0,1), (-1,1), WHITE),
+        ("BOX",         (0,0), (-1,-1), 0.5, colors.HexColor("#c7d2fe")),
+        ("INNERGRID",   (0,0), (-1,-1), 0.3, colors.HexColor("#c7d2fe")),
+        ("ALIGN",       (0,0), (-1,-1), "CENTER"),
+        ("VALIGN",      (0,0), (-1,-1), "MIDDLE"),
+        ("TOPPADDING",  (0,0), (-1,-1), 5),
+        ("BOTTOMPADDING",(0,0),(-1,-1), 5),
+        ("ROUNDEDCORNERS", [3]),
+    ]))
+    story.append(summary_table)
+    story.append(Spacer(1, 5*mm))
+
+    # ── Per-walk sections ─────────────────────────────────────────────────────
+    for idx, session in enumerate(sessions_on_date):
+        ts        = session["timestamp"]
+        label     = "PD" if session.get("blended_label") == "PD" else "Control"
+        is_pd     = label == "PD"
+        prob      = session.get("blended_prob")
+        prob_str  = f"{prob*100:.1f}%" if prob is not None else "N/A"
+        severity  = session.get("severity") or "N/A"
+        med_state = session.get("medication_state", "N/A")
+        test_type = session.get("test_type", "N/A")
+        pd_prob_v = session.get("pd_prob")
+        xgb_lbl   = session.get("xgb_label", "N/A")
+
+        walk_elems = []
+
+        # Walk title bar
+        walk_title_data = [[
+            Paragraph(f"Walk {idx+1}  —  {ts.strftime('%H:%M:%S')}", sty("Normal", fontSize=10, textColor=WHITE, fontName="Helvetica-Bold")),
+            Paragraph(label, sty("Normal", fontSize=10, textColor=RED if is_pd else GREEN, fontName="Helvetica-Bold", alignment=2)),
+        ]]
+        walk_title_table = Table(walk_title_data, colWidths=[W*0.75, W*0.25])
+        walk_title_table.setStyle(TableStyle([
+            ("BACKGROUND",   (0,0), (-1,-1), NAVY),
+            ("TOPPADDING",   (0,0), (-1,-1), 5),
+            ("BOTTOMPADDING",(0,0), (-1,-1), 5),
+            ("LEFTPADDING",  (0,0), (-1,-1), 8),
+            ("RIGHTPADDING", (0,0), (-1,-1), 8),
+            ("VALIGN",       (0,0), (-1,-1), "MIDDLE"),
+        ]))
+        walk_elems.append(walk_title_table)
+        walk_elems.append(Spacer(1, 2*mm))
+
+        # Overview row
+        overview_data = [
+            [Paragraph("PD Probability", label_sty), Paragraph("Severity", label_sty),
+             Paragraph("Medication", label_sty),      Paragraph("Source", label_sty)],
+            [Paragraph(prob_str, value_sty),           Paragraph(severity, value_sty),
+             Paragraph(med_state, value_sty),          Paragraph(test_type, value_sty)],
+        ]
+        ov_table = Table(overview_data, colWidths=[W/4]*4)
+        ov_table.setStyle(TableStyle([
+            ("BACKGROUND",   (0,0), (-1,0), ROW_ALT),
+            ("ALIGN",        (0,0), (-1,-1), "CENTER"),
+            ("VALIGN",       (0,0), (-1,-1), "MIDDLE"),
+            ("TOPPADDING",   (0,0), (-1,-1), 4),
+            ("BOTTOMPADDING",(0,0), (-1,-1), 4),
+            ("BOX",          (0,0), (-1,-1), 0.4, LIGHT_GREY),
+            ("INNERGRID",    (0,0), (-1,-1), 0.3, colors.HexColor("#e5e7eb")),
+        ]))
+        walk_elems.append(ov_table)
+        walk_elems.append(Spacer(1, 2*mm))
+
+        # COP spatial + gait dynamics in one wide table
+        metrics_headers = [
+            Paragraph("Std X", label_sty), Paragraph("Std Y", label_sty),
+            Paragraph("RMS X", label_sty), Paragraph("Mean Y", label_sty),
+            Paragraph("Range Y", label_sty), Paragraph("Path Len", label_sty),
+            Paragraph("Mean Vel", label_sty), Paragraph("Max Vel", label_sty),
+            Paragraph("Vel Std", label_sty), Paragraph("Jerk Std", label_sty),
+        ]
+        metrics_values = [
+            Paragraph(_v(session,"std_x"),        value_sty),
+            Paragraph(_v(session,"std_y"),        value_sty),
+            Paragraph(_v(session,"rms_x"),        value_sty),
+            Paragraph(_v(session,"mean_y"),       value_sty),
+            Paragraph(_v(session,"range_y"),      value_sty),
+            Paragraph(_v(session,"path_length"),  value_sty),
+            Paragraph(_v(session,"mean_velocity"),value_sty),
+            Paragraph(_v(session,"max_velocity"), value_sty),
+            Paragraph(_v(session,"std_velocity"), value_sty),
+            Paragraph(_v(session,"jerk_std"),     value_sty),
+        ]
+        metrics_units = [
+            Paragraph("mm",   small_sty), Paragraph("mm",   small_sty),
+            Paragraph("mm",   small_sty), Paragraph("mm",   small_sty),
+            Paragraph("mm",   small_sty), Paragraph("mm",   small_sty),
+            Paragraph("mm/s", small_sty), Paragraph("mm/s", small_sty),
+            Paragraph("mm/s", small_sty), Paragraph("",     small_sty),
+        ]
+        col_w = W / 10
+        metrics_table = Table(
+            [metrics_headers, metrics_values, metrics_units],
+            colWidths=[col_w]*10,
+        )
+        metrics_table.setStyle(TableStyle([
+            ("BACKGROUND",   (0,0), (-1,0), ROW_ALT),
+            ("ALIGN",        (0,0), (-1,-1), "CENTER"),
+            ("VALIGN",       (0,0), (-1,-1), "MIDDLE"),
+            ("TOPPADDING",   (0,0), (-1,-1), 3),
+            ("BOTTOMPADDING",(0,0), (-1,-1), 2),
+            ("BOX",          (0,0), (-1,-1), 0.4, LIGHT_GREY),
+            ("INNERGRID",    (0,0), (-1,-1), 0.3, colors.HexColor("#e5e7eb")),
+            ("LINEBELOW",    (0,0), (-1,0),  0.4, LIGHT_GREY),
+        ]))
+        walk_elems.append(metrics_table)
+        walk_elems.append(Spacer(1, 2*mm))
+
+        # Model breakdown
+        model_data = [
+            [Paragraph("Binary Model", label_sty), Paragraph("XGBoost Label", label_sty), Paragraph("Blended Probability", label_sty)],
+            [Paragraph(f"{pd_prob_v*100:.1f}%" if pd_prob_v is not None else "N/A", value_sty),
+             Paragraph(xgb_lbl, value_sty),
+             Paragraph(prob_str, pd_sty if is_pd else ctrl_sty)],
+        ]
+        model_table = Table(model_data, colWidths=[W/3]*3)
+        model_table.setStyle(TableStyle([
+            ("BACKGROUND",   (0,0), (-1,0), ROW_ALT),
+            ("ALIGN",        (0,0), (-1,-1), "CENTER"),
+            ("VALIGN",       (0,0), (-1,-1), "MIDDLE"),
+            ("TOPPADDING",   (0,0), (-1,-1), 4),
+            ("BOTTOMPADDING",(0,0), (-1,-1), 4),
+            ("BOX",          (0,0), (-1,-1), 0.4, LIGHT_GREY),
+            ("INNERGRID",    (0,0), (-1,-1), 0.3, colors.HexColor("#e5e7eb")),
+        ]))
+        walk_elems.append(model_table)
+        walk_elems.append(Spacer(1, 5*mm))
+
+        story.append(KeepTogether(walk_elems))
+
+    story.append(HRFlowable(width="100%", thickness=0.5, color=LIGHT_GREY, spaceBefore=4*mm))
+    story.append(Paragraph(
+        f"Generated by GaitSense  ·  {generated_at}  ·  For clinical use only",
+        sty("Normal", fontSize=7, textColor=LIGHT_GREY, alignment=1),
+    ))
+
+    doc.build(story)
+    buf.seek(0)
+    return buf.read()
+# ─────────────────────────────────────────────────────────────────────────────
+
+
 # ── Four top-level tabs ─────────────────────────────────────────────────────
-tab0, tab1, tab2, tab3 = st.tabs(["Dashboard", "File Analysis", "Live Continuous Collection", "Patient Tracking"])
+tab0, tab1, tab2, tab3 = st.tabs(["🏠 Dashboard", "📂 Gait Analysis", "📡 Live Sensor Collection", "👤 Patient Tracking"])
 
 
 # ── TAB 0: Dashboard ─────────────────────────────────────────────────────────
@@ -689,6 +931,17 @@ with tab0:
                         f"</div>",
                         unsafe_allow_html=True,
                     )
+
+                    # ── PDF export button for this day ─────────────────────
+                    pdf_bytes = generate_day_pdf(patient_doc, sessions_on_date, date)
+                    st.download_button(
+                        label=f"📄 Export {date.strftime('%b %d')} as PDF",
+                        data=pdf_bytes,
+                        file_name=f"GaitSense_{dash_name.strip().replace(' ', '_')}_{date.strftime('%Y%m%d')}.pdf",
+                        mime="application/pdf",
+                        key=f"pdf_{date.isoformat()}",
+                    )
+                    # ──────────────────────────────────────────────────────
 
                     for idx, session in enumerate(sessions_on_date):
                         ts        = session["timestamp"]
