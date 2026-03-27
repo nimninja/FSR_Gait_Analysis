@@ -150,7 +150,6 @@ UI_FORCE_DT = 0.10
 UI_COP_DT = 0.35
 UI_TABLE_DT = 0.35
 
-
 FORCE_LASER_THRESHOLD = 150.0
 
 l = [(-500, -800), (-700, -400), (-300, -400), (-700, 0), (-300, 0), (-700, 400), (-300, 400), (-500, 800)]
@@ -465,8 +464,16 @@ def collect_live_gait_data(duration=20, ser_left=None, ser_right=None):
     return pd.DataFrame(data), cop_x, cop_y, velocities
 
 
-BINARY_MODEL_ACCURACY = 0.93
-XGB_MODEL_ACCURACY    = 0.88
+# ── Backward-compat helpers for sessions stored before XGBoost removal ──────
+def _session_label(s):
+    """Return 'PD' / 'Control' from a session dict, handling old field names."""
+    return s.get("label") or s.get("blended_label") or s.get("binary_label") or "N/A"
+
+
+def _session_prob(s):
+    """Return PD probability from a session dict."""
+    return s.get("pd_prob")
+# ─────────────────────────────────────────────────────────────────────────────
 
 
 def run_pd_inference(df, dt=0.01):
@@ -474,45 +481,34 @@ def run_pd_inference(df, dt=0.01):
     feats = COP_features_foot(df[23], df[24], ds, dt)
     feats_df = pd.DataFrame([feats])
     st.write(ds)
-    binary_clf      = joblib.load(_find_model("exp/ETFINJbinary_pdsdf_model.pkl", "ETFINJbinary_pdsdf_model.pkl"))
-    severity_clf    = joblib.load(_find_model("exp/ETFINseveritysdf_pd_model.pkl", "ETFINseveritysdf_pd_model.pkl"))
-    scaler_bin      = joblib.load(_find_model("exp/ETFINscaler_bisdfnary.pkl", "ETFINscaler_bisdfnary.pkl"))
-    scaler_sev      = joblib.load(_find_model("exp/ETFINscaler_sdfseverity.pkl", "ETFINscaler_sdfseverity.pkl"))
+
+    # ── Load multistage Extra Trees models ───────────────────────────────────
+    binary_clf   = joblib.load(_find_model("exp/ETFINJbinary_pdsdf_model.pkl", "ETFINJbinary_pdsdf_model.pkl"))
+    severity_clf = joblib.load(_find_model("exp/ETFINseveritysdf_pd_model.pkl", "ETFINseveritysdf_pd_model.pkl"))
+    scaler_bin   = joblib.load(_find_model("exp/ETFINscaler_bisdfnary.pkl", "ETFINscaler_bisdfnary.pkl"))
+    scaler_sev   = joblib.load(_find_model("exp/ETFINscaler_sdfseverity.pkl", "ETFINscaler_sdfseverity.pkl"))
     class_names_sev = joblib.load(_find_model("exp/ETFINclass_sdfnames.pkl", "ETFINclass_sdfnames.pkl"))
-    clf_xgb         = joblib.load(_find_model("pd_multiclass_xgb.pkl", "exp/pd_multiclass_xgb.pkl"))
-    scaler_xgb      = joblib.load(_find_model("scaler.pkl", "exp/scaler.pkl"))
-    class_names_xgb = joblib.load(_find_model("class_namesxgb.pkl", "exp/class_namesxgb.pkl"))
 
     binary_features   = ['mean_y', 'double_support_pct', 'std_y', 'rms_y', 'range_y', 'range_x', 'rms_x', 'std_x', 'path_length', 'jerk_std']
     severity_features = ['max_velocity', 'jerk_std', 'path_length', 'std_velocity', 'std_x', 'rms_x', 'mean_y', 'mean_velocity', 'mean_x', 'jerk_mean', 'rms_y', 'double_support_pct', 'std_y', 'range_x', 'range_y']
-    features_xgb      = ["std_x", "std_y", "path_length", "mean_velocity", "std_velocity", "jerk_std", "mean_y", "range_y", "rms_x", "max_velocity"]
 
-    Xb       = scaler_bin.transform(feats_df[binary_features])
-    pd_prob  = binary_clf.predict_proba(Xb)[0, 1]
-    Xx       = scaler_xgb.transform(feats_df[features_xgb])
-    probs    = clf_xgb.predict_proba(Xx)[0]
-    pred_idx = probs.argmax()
-    xgb_label   = class_names_xgb[pred_idx]
-    xgb_conf    = probs[pred_idx]
-    xgb_pd_prob = float(xgb_conf) if xgb_label != "Control" else float(1.0 - xgb_conf)
+    # ── Stage 1: Binary PD vs Control ────────────────────────────────────────
+    Xb      = scaler_bin.transform(feats_df[binary_features])
+    pd_prob = binary_clf.predict_proba(Xb)[0, 1]
+    label   = "PD" if pd_prob >= 0.5 else "Control"
 
-    M1_w = BINARY_MODEL_ACCURACY + float(pd_prob)
-    M2_w = XGB_MODEL_ACCURACY    + float(xgb_conf)
-    blended_prob  = (M1_w * pd_prob + M2_w * xgb_pd_prob) / (M1_w + M2_w)
-    blended_label = "PD" if blended_prob >= 0.5 else "Control"
-
+    # ── Stage 2: Severity (only when PD) ─────────────────────────────────────
     severity = None
-    if blended_label == "PD":
+    if label == "PD":
         Xs       = scaler_sev.transform(feats_df[severity_features])
         sev_idx  = severity_clf.predict(Xs)[0]
         severity = class_names_sev[sev_idx]
 
     return {
-        "pd_prob": pd_prob, "binary_label": "Control" if pd_prob < 0.5 else "PD",
-        "severity": severity, "xgb_label": xgb_label, "xgb_conf": xgb_conf,
-        "xgb_pd_prob": xgb_pd_prob, "blended_prob": blended_prob,
-        "blended_label": blended_label, "M1_weight": M1_w, "M2_weight": M2_w,
-        **feats
+        "pd_prob": pd_prob,
+        "label": label,
+        "severity": severity,
+        **feats,
     }
 
 
@@ -562,37 +558,22 @@ def make_velocity_figure(velocities):
 
 def render_results_section(results):
     st.markdown('<p class="section-header">ML Inference Results</p>', unsafe_allow_html=True)
-    blended_pct = results["blended_prob"] * 100
-    is_pd       = results["blended_label"] == "PD"
-    severity    = results["severity"] if results["severity"] else "N/A"
-    box_color   = "#ff9999" if is_pd else "#99ff99"
+    pd_pct   = results["pd_prob"] * 100
+    is_pd    = results["label"] == "PD"
+    severity = results["severity"] if results["severity"] else "N/A"
+    box_color = "#ff9999" if is_pd else "#99ff99"
+
     st.markdown(f"""
         <div style='background-color:{box_color};padding:20px;border-radius:10px;
                     text-align:center;font-weight:bold;font-size:24px;'>
-            Ensemble Prediction: {results['blended_label']}
+            Prediction: {results['label']}
         </div>""", unsafe_allow_html=True)
-    st.metric("Blended PD Probability", f"{blended_pct:.1f}%",
-              delta="High risk" if is_pd else "Low risk",
-              delta_color="inverse" if is_pd else "normal")
-    st.metric("Severity", severity)
-    with st.expander("Show individual model results", expanded=False):
-        m1w = results["M1_weight"]; m2w = results["M2_weight"]; total_w = m1w + m2w
-        st.markdown(f"""
-            ### Ensemble Weight Breakdown
-            | | Binary Model | XGBoost |
-            |---|---|---|
-            | **PD Probability** | {results["pd_prob"]*100:.1f}% | {results["xgb_pd_prob"]*100:.1f}% |
-            | **Accuracy (fixed)** | {BINARY_MODEL_ACCURACY*100:.0f}% | {XGB_MODEL_ACCURACY*100:.0f}% |
-            | **Confidence (this sample)** | {results["pd_prob"]*100:.1f}% | {results["xgb_conf"]*100:.1f}% |
-            | **Total weight** | {m1w:.3f} ({m1w/total_w*100:.1f}%) | {m2w:.3f} ({m2w/total_w*100:.1f}%) |
 
-            **Blended formula:** `({m1w:.3f} × {results["pd_prob"]*100:.1f}% + {m2w:.3f} × {results["xgb_pd_prob"]*100:.1f}%) / {total_w:.3f} = {blended_pct:.1f}%`
-        """)
-        st.markdown("### Individual Model Outputs")
-        col1, col2, col3 = st.columns(3)
-        col1.metric("Binary Model", f"{results['pd_prob']*100:.1f}%", delta=results["binary_label"])
-        col2.metric("XGBoost Label", results["xgb_label"], delta=f"{results['xgb_conf']*100:.1f}% confidence")
-        col3.metric("XGBoost PD Prob", f"{results['xgb_pd_prob']*100:.1f}%")
+    col1, col2 = st.columns(2)
+    col1.metric("PD Probability", f"{pd_pct:.1f}%",
+                delta="High risk" if is_pd else "Low risk",
+                delta_color="inverse" if is_pd else "normal")
+    col2.metric("Severity", severity)
 
 
 def render_patient_form(form_key):
@@ -695,10 +676,10 @@ def generate_day_pdf(patient_doc, sessions_on_date, date):
 
     # ── Day summary bar ───────────────────────────────────────────────────────
     n         = len(sessions_on_date)
-    pd_count  = sum(1 for s in sessions_on_date if s.get("blended_label") == "PD")
+    pd_count  = sum(1 for s in sessions_on_date if _session_label(s) == "PD")
     ctl_count = n - pd_count
     avg_prob  = None
-    probs = [s.get("blended_prob") for s in sessions_on_date if s.get("blended_prob") is not None]
+    probs = [_session_prob(s) for s in sessions_on_date if _session_prob(s) is not None]
     if probs:
         avg_prob = sum(probs) / len(probs)
 
@@ -728,15 +709,13 @@ def generate_day_pdf(patient_doc, sessions_on_date, date):
     # ── Per-walk sections ─────────────────────────────────────────────────────
     for idx, session in enumerate(sessions_on_date):
         ts        = session["timestamp"]
-        label     = "PD" if session.get("blended_label") == "PD" else "Control"
+        label     = _session_label(session)
         is_pd     = label == "PD"
-        prob      = session.get("blended_prob")
+        prob      = _session_prob(session)
         prob_str  = f"{prob*100:.1f}%" if prob is not None else "N/A"
         severity  = session.get("severity") or "N/A"
         med_state = session.get("medication_state", "N/A")
         test_type = session.get("test_type", "N/A")
-        pd_prob_v = session.get("pd_prob")
-        xgb_lbl   = session.get("xgb_label", "N/A")
 
         walk_elems = []
 
@@ -761,7 +740,7 @@ def generate_day_pdf(patient_doc, sessions_on_date, date):
         overview_data = [
             [Paragraph("PD Probability", label_sty), Paragraph("Severity", label_sty),
              Paragraph("Medication", label_sty),      Paragraph("Source", label_sty)],
-            [Paragraph(prob_str, value_sty),           Paragraph(severity, value_sty),
+            [Paragraph(prob_str, pd_sty if is_pd else ctrl_sty), Paragraph(severity, value_sty),
              Paragraph(med_state, value_sty),          Paragraph(test_type, value_sty)],
         ]
         ov_table = Table(overview_data, colWidths=[W/4]*4)
@@ -820,26 +799,6 @@ def generate_day_pdf(patient_doc, sessions_on_date, date):
             ("LINEBELOW",    (0,0), (-1,0),  0.4, LIGHT_GREY),
         ]))
         walk_elems.append(metrics_table)
-        walk_elems.append(Spacer(1, 2*mm))
-
-        # Model breakdown
-        model_data = [
-            [Paragraph("Binary Model", label_sty), Paragraph("XGBoost Label", label_sty), Paragraph("Blended Probability", label_sty)],
-            [Paragraph(f"{pd_prob_v*100:.1f}%" if pd_prob_v is not None else "N/A", value_sty),
-             Paragraph(xgb_lbl, value_sty),
-             Paragraph(prob_str, pd_sty if is_pd else ctrl_sty)],
-        ]
-        model_table = Table(model_data, colWidths=[W/3]*3)
-        model_table.setStyle(TableStyle([
-            ("BACKGROUND",   (0,0), (-1,0), ROW_ALT),
-            ("ALIGN",        (0,0), (-1,-1), "CENTER"),
-            ("VALIGN",       (0,0), (-1,-1), "MIDDLE"),
-            ("TOPPADDING",   (0,0), (-1,-1), 4),
-            ("BOTTOMPADDING",(0,0), (-1,-1), 4),
-            ("BOX",          (0,0), (-1,-1), 0.4, LIGHT_GREY),
-            ("INNERGRID",    (0,0), (-1,-1), 0.3, colors.HexColor("#e5e7eb")),
-        ]))
-        walk_elems.append(model_table)
         walk_elems.append(Spacer(1, 5*mm))
 
         story.append(KeepTogether(walk_elems))
@@ -914,7 +873,7 @@ with tab0:
                         date_label = f"📅 {date.strftime('%B %d, %Y')}"
 
                     # Count PD vs Control for the day summary badge
-                    pd_count  = sum(1 for s in sessions_on_date if s.get("blended_label") == "PD")
+                    pd_count  = sum(1 for s in sessions_on_date if _session_label(s) == "PD")
                     ctl_count = n - pd_count
                     day_badge = ""
                     if pd_count > 0:
@@ -945,8 +904,8 @@ with tab0:
 
                     for idx, session in enumerate(sessions_on_date):
                         ts        = session["timestamp"]
-                        label     = "PD" if session.get("blended_label") == "PD" else "Control"
-                        prob      = session.get("blended_prob")
+                        label     = _session_label(session)
+                        prob      = _session_prob(session)
                         severity  = session.get("severity") or "N/A"
                         med_state = session.get("medication_state", "N/A")
                         test_type = session.get("test_type", "N/A")
@@ -1000,22 +959,6 @@ with tab0:
                             d2.metric("Max Velocity (mm/s)",  _fmt(session.get("max_velocity")))
                             d3.metric("Velocity Std (mm/s)",  _fmt(session.get("std_velocity")))
                             d4.metric("Jerk Std",             _fmt(session.get("jerk_std")))
-
-                            st.markdown("&nbsp;", unsafe_allow_html=True)
-
-                            # ── Model breakdown ────────────────────────────
-                            st.markdown(
-                                "<p style='color:#60a5fa;font-weight:700;font-size:0.95rem;"
-                                "text-transform:uppercase;letter-spacing:1px;margin-bottom:0.5rem'>"
-                                "Model Breakdown</p>",
-                                unsafe_allow_html=True,
-                            )
-                            mb1, mb2, mb3 = st.columns(3)
-                            pd_prob_val = session.get("pd_prob")
-                            xgb_lbl     = session.get("xgb_label", "N/A")
-                            mb1.metric("Binary Model",  f"{pd_prob_val*100:.1f}%" if pd_prob_val is not None else "N/A")
-                            mb2.metric("XGBoost Label", xgb_lbl)
-                            mb3.metric("Blended Prob",  prob_str)
 
                             st.caption(f"Recorded at {ts.strftime('%Y-%m-%d %H:%M:%S')}  ·  Source: {test_type}")
 
@@ -1345,52 +1288,12 @@ with tab3:
                     return fig
 
                 st.markdown('<p class="section-header">PD Classification</p>', unsafe_allow_html=True)
-                fig = make_feature_chart("blended_prob", "Blended Ensemble Probability", "#60a5fa", ".0%")
+                fig = make_feature_chart("pd_prob", "PD Probability", "#60a5fa", ".0%")
                 if fig:
                     fig.add_hline(y=0.5, line_dash="dash", line_color="#f87171",
                                   annotation_text="Decision threshold (0.5)",
                                   annotation_position="top left",
                                   annotation_font_color="#f87171")
-                    st.plotly_chart(fig, use_container_width=True)
-
-                if "pd_prob" in df_long.columns and "xgb_pd_prob" in df_long.columns:
-                    fig = go.Figure()
-                    for col_name, label, color, dash in [
-                        ("pd_prob",      "Binary Model",       "#34d399", "dot"),
-                        ("xgb_pd_prob",  "XGBoost",            "#fb923c", "dot"),
-                        ("blended_prob", "Ensemble (blended)", "#60a5fa", "solid"),
-                    ]:
-                        fig.add_trace(go.Scatter(
-                            x=timestamps, y=pd.to_numeric(df_long[col_name], errors="coerce"),
-                            mode="lines+markers", name=label,
-                            line=dict(color=color, width=3 if dash == "solid" else 2, dash=dash),
-                            marker=dict(size=8 if dash == "solid" else 6)))
-                    fig.add_hline(y=0.5, line_dash="dash", line_color="#f87171", opacity=0.6)
-                    add_med_shading(fig, timestamps, med_states)
-                    fig.update_layout(yaxis_title="PD Probability", xaxis_title="Session",
-                                      height=320, margin=dict(t=30, b=30, l=40, r=20),
-                                      legend=dict(orientation="h", y=-0.25, font=dict(color=_AXIS_COLOR)),
-                                      paper_bgcolor=_CARD_BG, plot_bgcolor=_CARD_BG,
-                                      font=dict(color=_AXIS_COLOR))
-                    fig.update_yaxes(tickformat=".0%", gridcolor=_GRID_COLOR, color=_AXIS_COLOR)
-                    fig.update_xaxes(gridcolor=_GRID_COLOR, color=_AXIS_COLOR)
-                    st.plotly_chart(fig, use_container_width=True)
-
-                if "xgb_label" in df_long.columns:
-                    label_map = {lbl: i for i, lbl in enumerate(df_long["xgb_label"].unique())}
-                    fig = go.Figure()
-                    fig.add_trace(go.Scatter(x=timestamps, y=df_long["xgb_label"].map(label_map),
-                                             mode="lines+markers", text=df_long["xgb_label"],
-                                             hovertemplate="%{text}<extra></extra>",
-                                             line=dict(color="#60a5fa", width=2), marker=dict(size=8)))
-                    add_med_shading(fig, timestamps, med_states)
-                    fig.update_layout(yaxis=dict(tickvals=list(label_map.values()),
-                                                 ticktext=list(label_map.keys()), title="XGBoost Label"),
-                                      xaxis_title="Session", paper_bgcolor=_CARD_BG, plot_bgcolor=_CARD_BG,
-                                      font=dict(color=_AXIS_COLOR), height=280,
-                                      margin=dict(t=30, b=30, l=80, r=20), showlegend=False)
-                    fig.update_xaxes(gridcolor=_GRID_COLOR, color=_AXIS_COLOR)
-                    fig.update_yaxes(gridcolor=_GRID_COLOR, color=_AXIS_COLOR)
                     st.plotly_chart(fig, use_container_width=True)
 
                 st.markdown('<p class="section-header">Center of Pressure — Spatial</p>', unsafe_allow_html=True)
