@@ -140,15 +140,20 @@ BAUD_RATE = 115200
 SERIAL_TIMEOUT = 1.0
 LIVE_SAMPLE_RATE_HZ = 100
 SAMPLE_INTERVAL = 1.0 / LIVE_SAMPLE_RATE_HZ
-SERIAL_PORT_LEFT = "COM8"
-SERIAL_PORT_RIGHT = "COM11"
+SERIAL_PORT_LEFT = "/dev/tty.GaitSenseESP3214"
+SERIAL_PORT_RIGHT = "/dev/tty.GaitSenseESP3215"
 NUM_SENSORS = 8
 ADC_MAX = 4095
 SORT_ORDER_LEFT = [5,4,6,3,7,2,0,1]
 SORT_ORDER_RIGHT = [5,6,4,7,3,0,2,1]
-UI_FORCE_DT = 0.10
-UI_COP_DT = 0.35
-UI_TABLE_DT = 0.35
+# Live UI cadence (full = legacy; reduced = fewer Streamlit redraws, higher capture Hz)
+UI_FORCE_DT_FULL = 0.10
+UI_COP_DT_FULL = 0.35
+UI_TABLE_DT_FULL = 0.35
+UI_FORCE_DT_REDUCED = 1.0
+UI_COP_DT_REDUCED = 2.0
+UI_TABLE_DT_REDUCED = 2.0
+UI_PROGRESS_DT_DEFERRED = 1.0  # progress/time when live charts are off
 
 FORCE_LASER_THRESHOLD = 150.0
 
@@ -338,7 +343,37 @@ def _parse_sensor_line(line):
     return np.clip(vals, 0, ADC_MAX)
 
 
-def collect_live_gait_data(duration=20, ser_left=None, ser_right=None):
+def collect_live_gait_data(
+    duration=20,
+    ser_left=None,
+    ser_right=None,
+    *,
+    sample_interval=None,
+    live_progress=None,
+    live_time=None,
+    live_chart=None,
+    live_cop_chart=None,
+    live_left=None,
+    live_right=None,
+    ui_force_dt=UI_FORCE_DT_REDUCED,
+    ui_cop_dt=UI_COP_DT_REDUCED,
+    ui_table_dt=UI_TABLE_DT_REDUCED,
+    ui_progress_dt=UI_PROGRESS_DT_DEFERRED,
+    defer_live_charts=False,
+    hide_all_live_ui=False,
+):
+    """
+    Stream dual-foot serial lines. The first column is **wall-clock elapsed seconds** since capture
+    start (``time.time() - t0``). ``sample_interval`` only gates minimum spacing between kept rows
+    (default 0.01 s).
+
+    Pass ``defer_live_charts=True`` to skip line chart, Plotly COP, and sensor tables during capture
+    (maximizes how fast the loop can run). Use ``hide_all_live_ui=True`` for no Streamlit updates
+    until the function returns.
+
+    Widget arguments may be ``None`` to skip that element; ``hide_all_live_ui`` skips every update.
+    """
+    dt = SAMPLE_INTERVAL if sample_interval is None else float(sample_interval)
     own_ports = False
     if ser_left is None or ser_right is None or not getattr(ser_left, "is_open", True) or not getattr(ser_right, "is_open", True):
         ser_left  = serial.Serial(SERIAL_PORT_LEFT,  BAUD_RATE, timeout=SERIAL_TIMEOUT)
@@ -347,12 +382,15 @@ def collect_live_gait_data(duration=20, ser_left=None, ser_right=None):
         time.sleep(1.0)
     ser_left.reset_input_buffer()
     ser_right.reset_input_buffer()
+    wall_t0 = time.time()
     data, cop_x, cop_y, velocities = [], [], [], [0]
     start, t0 = time.perf_counter(), time.perf_counter()
     last_sample_time = None
+    prev_cop_wall_t = None
     last_force_update = 0.0
     last_cop_update = 0.0
     last_table_update = 0.0
+    last_status_update = 0.0
 
     last_laser_left  = None
     last_laser_right = None
@@ -375,11 +413,12 @@ def collect_live_gait_data(duration=20, ser_left=None, ser_right=None):
             fr = [fr[i] for i in SORT_ORDER_RIGHT]
 
             t = time.perf_counter() - t0
-            if last_sample_time is not None and (t - last_sample_time) < SAMPLE_INTERVAL:
+            if last_sample_time is not None and (t - last_sample_time) < dt:
                 continue
             last_sample_time = t
 
-            t_csv = len(data) * SAMPLE_INTERVAL
+            t_wall = time.time() - wall_t0
+            t_csv = t_wall
 
             sum_left, sum_right = sum(fl), sum(fr)
 
@@ -408,23 +447,46 @@ def collect_live_gait_data(duration=20, ser_left=None, ser_right=None):
                 cop_y_val /= total_force
                 cop_x.append(cop_x_val)
                 cop_y.append(cop_y_val)
-                if len(cop_x) > 1:
+                if len(cop_x) > 1 and prev_cop_wall_t is not None:
+                    dtw = t_wall - prev_cop_wall_t
                     dx, dy = cop_x[-1] - cop_x[-2], cop_y[-1] - cop_y[-2]
-                    velocities.append(np.sqrt(dx**2 + dy**2) / SAMPLE_INTERVAL)
+                    velocities.append(
+                        np.sqrt(dx**2 + dy**2) / dtw if dtw > 1e-9 else 0.0
+                    )
                 else:
-                    velocities.append(0)
+                    velocities.append(0.0)
+                prev_cop_wall_t = t_wall
             data.append([t_csv] + fl + fr + [sum_left, sum_right])
 
-            if t - last_force_update >= UI_FORCE_DT:
-                progress = min(1.0, t / duration)
-                live_progress.progress(progress)
-                live_time.markdown(f"### ⏱ **{t:.1f}s** / {duration}s")
-                new_entry = pd.DataFrame({"Time": [t_csv], "Sum Left": [sum_left],
-                                          "Sum Right": [sum_right]}).set_index("Time")
-                live_chart.add_rows(new_entry)
-                last_force_update = t
+            if hide_all_live_ui:
+                continue
 
-            if len(cop_x) > 0 and t - last_cop_update >= UI_COP_DT:
+            progress = min(1.0, (time.perf_counter() - start) / duration)
+            time_md = f"### ⏱ **{t_wall:.3f}s** wall · {duration}s target"
+
+            if defer_live_charts or live_chart is None:
+                if t - last_status_update >= ui_progress_dt:
+                    if live_progress is not None:
+                        live_progress.progress(progress)
+                    if live_time is not None:
+                        live_time.markdown(time_md)
+                    last_status_update = t
+            else:
+                if t - last_force_update >= ui_force_dt:
+                    if live_progress is not None:
+                        live_progress.progress(progress)
+                    if live_time is not None:
+                        live_time.markdown(time_md)
+                    new_entry = pd.DataFrame({"Time": [t_csv], "Sum Left": [sum_left],
+                                              "Sum Right": [sum_right]}).set_index("Time")
+                    live_chart.add_rows(new_entry)
+                    last_force_update = t
+                    last_status_update = t
+
+            if defer_live_charts:
+                continue
+
+            if len(cop_x) > 0 and live_cop_chart is not None and t - last_cop_update >= ui_cop_dt:
                 display_points = min(120, len(cop_x))
                 fig_cop = go.Figure()
                 fig_cop.add_trace(go.Scatter(x=cop_x[-display_points:], y=cop_y[-display_points:],
@@ -440,7 +502,7 @@ def collect_live_gait_data(duration=20, ser_left=None, ser_right=None):
                 live_cop_chart.plotly_chart(fig_cop, use_container_width=True)
                 last_cop_update = t
 
-            if t - last_table_update >= UI_TABLE_DT:
+            if live_left is not None and live_right is not None and t - last_table_update >= ui_table_dt:
                 left_data = [[f"L{i+1}", f"{fl[i]:.1f}"] for i in range(8)]
                 left_data.append(["**Sum Left**", f"**{sum_left:.1f}**"])
                 live_left.dataframe(pd.DataFrame(left_data, columns=["Sensor", "Force (N)"]),
@@ -1681,6 +1743,20 @@ with tab2:
     st.markdown('</div>', unsafe_allow_html=True)
     # ── End Duration Picker ─────────────────────────────────────────────────
 
+    _LIVE_UI_REDUCED = "Reduced chart updates (recommended)"
+    _LIVE_UI_NO_CHARTS = "No live charts until collection completes"
+    _LIVE_UI_SILENT = "Silent capture (no UI updates until done)"
+    _LIVE_UI_FULL = "Full live view (may lower sample rate)"
+
+    live_ui_mode = st.radio(
+        "Live view during capture",
+        [_LIVE_UI_REDUCED, _LIVE_UI_NO_CHARTS, _LIVE_UI_SILENT, _LIVE_UI_FULL],
+        index=0,
+        key="live_ui_mode_radio",
+        help="Graphs and tables trigger Streamlit redraws and can slow how fast rows are saved. "
+        "Choose fewer updates or none during capture for data closest to 100 Hz.",
+    )
+
     col_btn, col_disc, _ = st.columns([1, 1, 2])
     with col_btn:
         start_live = st.button("Start Live Collection", type="primary", use_container_width=True)
@@ -1705,24 +1781,80 @@ with tab2:
         st.markdown("---")
         st.markdown('<p class="section-header">Live Data Collection</p>', unsafe_allow_html=True)
         live_container = st.container()
-        live_progress  = live_container.progress(0)
-        live_time      = live_container.empty()
-        st.markdown("")
-        chart_col1, chart_col2 = live_container.columns([1, 1])
-        with chart_col1:
-            st.markdown("**Force Sum**")
-            live_chart = st.line_chart(pd.DataFrame(columns=["Sum Left", "Sum Right"]))
-        with chart_col2:
-            st.markdown("**COP Trajectory**")
-            live_cop_chart = st.empty()
-        st.markdown("")
-        table_col1, table_col2 = live_container.columns(2)
-        with table_col1:
-            st.markdown("**Left Foot Forces**")
-            live_left = st.empty()
-        with table_col2:
-            st.markdown("**Right Foot Forces**")
-            live_right = st.empty()
+
+        if live_ui_mode == _LIVE_UI_SILENT:
+            live_container.info(
+                "Capturing with **no** live Streamlit updates for maximum sampling rate. "
+                "This can take the full duration with no on-screen progress."
+            )
+            live_progress = live_time = None
+            live_chart = live_cop_chart = live_left = live_right = None
+            ui_force_dt = ui_cop_dt = ui_table_dt = 1.0
+            ui_progress_dt = 1.0
+            defer_live_charts = True
+            hide_all_live_ui = True
+        elif live_ui_mode == _LIVE_UI_NO_CHARTS:
+            live_container.info(
+                "Live charts are **off** during capture. Progress updates about once per second."
+            )
+            live_progress = live_container.progress(0)
+            live_time = live_container.empty()
+            live_chart = live_cop_chart = live_left = live_right = None
+            ui_force_dt = ui_cop_dt = ui_table_dt = 1.0
+            ui_progress_dt = UI_PROGRESS_DT_DEFERRED
+            defer_live_charts = True
+            hide_all_live_ui = False
+        elif live_ui_mode == _LIVE_UI_FULL:
+            live_progress = live_container.progress(0)
+            live_time = live_container.empty()
+            st.markdown("")
+            chart_col1, chart_col2 = live_container.columns([1, 1])
+            with chart_col1:
+                st.markdown("**Force Sum**")
+                live_chart = st.line_chart(pd.DataFrame(columns=["Sum Left", "Sum Right"]))
+            with chart_col2:
+                st.markdown("**COP Trajectory**")
+                live_cop_chart = st.empty()
+            st.markdown("")
+            table_col1, table_col2 = live_container.columns(2)
+            with table_col1:
+                st.markdown("**Left Foot Forces**")
+                live_left = st.empty()
+            with table_col2:
+                st.markdown("**Right Foot Forces**")
+                live_right = st.empty()
+            ui_force_dt, ui_cop_dt, ui_table_dt = UI_FORCE_DT_FULL, UI_COP_DT_FULL, UI_TABLE_DT_FULL
+            ui_progress_dt = 0.25
+            defer_live_charts = False
+            hide_all_live_ui = False
+        else:
+            # Reduced (default)
+            live_progress = live_container.progress(0)
+            live_time = live_container.empty()
+            st.markdown("")
+            chart_col1, chart_col2 = live_container.columns([1, 1])
+            with chart_col1:
+                st.markdown("**Force Sum**")
+                live_chart = st.line_chart(pd.DataFrame(columns=["Sum Left", "Sum Right"]))
+            with chart_col2:
+                st.markdown("**COP Trajectory**")
+                live_cop_chart = st.empty()
+            st.markdown("")
+            table_col1, table_col2 = live_container.columns(2)
+            with table_col1:
+                st.markdown("**Left Foot Forces**")
+                live_left = st.empty()
+            with table_col2:
+                st.markdown("**Right Foot Forces**")
+                live_right = st.empty()
+            ui_force_dt, ui_cop_dt, ui_table_dt = (
+                UI_FORCE_DT_REDUCED,
+                UI_COP_DT_REDUCED,
+                UI_TABLE_DT_REDUCED,
+            )
+            ui_progress_dt = UI_PROGRESS_DT_DEFERRED
+            defer_live_charts = False
+            hide_all_live_ui = False
 
         need_open = (st.session_state.live_ser_left is None or st.session_state.live_ser_right is None
                      or not getattr(st.session_state.live_ser_left,  "is_open", True)
@@ -1743,12 +1875,53 @@ with tab2:
                 st.error(f"Cannot open serial ports: {e}.")
                 st.stop()
 
-        raw_df, cop_x, cop_y, velocities = collect_live_gait_data(
-            duration,
-            ser_left=st.session_state.live_ser_left,
-            ser_right=st.session_state.live_ser_right,
+        spinner_msg = (
+            "Recording…"
+            if hide_all_live_ui
+            else None
         )
-        live_progress.empty()
+        if spinner_msg:
+            with st.spinner(spinner_msg):
+                raw_df, cop_x, cop_y, velocities = collect_live_gait_data(
+                    duration,
+                    ser_left=st.session_state.live_ser_left,
+                    ser_right=st.session_state.live_ser_right,
+                    sample_interval=SAMPLE_INTERVAL,
+                    live_progress=live_progress,
+                    live_time=live_time,
+                    live_chart=live_chart,
+                    live_cop_chart=live_cop_chart,
+                    live_left=live_left,
+                    live_right=live_right,
+                    ui_force_dt=ui_force_dt,
+                    ui_cop_dt=ui_cop_dt,
+                    ui_table_dt=ui_table_dt,
+                    ui_progress_dt=ui_progress_dt,
+                    defer_live_charts=defer_live_charts,
+                    hide_all_live_ui=hide_all_live_ui,
+                )
+        else:
+            raw_df, cop_x, cop_y, velocities = collect_live_gait_data(
+                duration,
+                ser_left=st.session_state.live_ser_left,
+                ser_right=st.session_state.live_ser_right,
+                sample_interval=SAMPLE_INTERVAL,
+                live_progress=live_progress,
+                live_time=live_time,
+                live_chart=live_chart,
+                live_cop_chart=live_cop_chart,
+                live_left=live_left,
+                live_right=live_right,
+                ui_force_dt=ui_force_dt,
+                ui_cop_dt=ui_cop_dt,
+                ui_table_dt=ui_table_dt,
+                ui_progress_dt=ui_progress_dt,
+                defer_live_charts=defer_live_charts,
+                hide_all_live_ui=hide_all_live_ui,
+            )
+
+        if live_progress is not None:
+            live_progress.empty()
         st.success("Collection complete!")
 
         col_names = (["timestamp"] + [f"L{i}" for i in range(8)]
