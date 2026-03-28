@@ -819,7 +819,7 @@ def generate_day_pdf(patient_doc, sessions_on_date, date):
 
 
 # ── Four top-level tabs ─────────────────────────────────────────────────────
-tab0, tab1, tab2, tab3 = st.tabs(["🏠 Dashboard", "📂 Gait Analysis", "📡 Live Sensor Collection", "👤 Patient Tracking"])
+tab0, tab1, tab2, tab3 = st.tabs(["Dashboard", "File Analysis", "Live Continuous Collection", "Patient Tracking"])
 
 # ── TAB 0: Dashboard ─────────────────────────────────────────────────────────
 with tab0:
@@ -866,7 +866,7 @@ with tab0:
                 # 1.  CALENDAR HEATMAP
                 # ══════════════════════════════════════════════════════════
                 st.markdown(
-                    '<p class="section-header">📅 Walk Activity Calendar</p>',
+                    '<p class="section-header">Walk Activity Calendar</p>',
                     unsafe_allow_html=True,
                 )
 
@@ -978,9 +978,9 @@ with tab0:
                     is_today = date == today
 
                     date_label = (
-                        f"📅 Today — {date.strftime('%B %d, %Y')}"
+                        f"Today — {date.strftime('%B %d, %Y')}"
                         if is_today
-                        else f"📅 {date.strftime('%B %d, %Y')}"
+                        else f"{date.strftime('%B %d, %Y')}"
                     )
 
                     pd_count  = sum(
@@ -1011,7 +1011,7 @@ with tab0:
                         patient_doc, sessions_on_date, date
                     )
                     st.download_button(
-                        label=f"📄 Export {date.strftime('%b %d')} as PDF",
+                        label=f"Export {date.strftime('%b %d')} as PDF",
                         data=pdf_bytes,
                         file_name=(
                             f"GaitSense_"
@@ -1036,7 +1036,7 @@ with tab0:
                             if prob is not None else "N/A"
                         )
                         header_str = (
-                            f"🕐 {ts.strftime('%H:%M:%S')}  ·  "
+                            f"{ts.strftime('%H:%M:%S')}  ·  "
                             f"{'🔴' if is_pd else '🟢'} {label}  ·  "
                             f"PD Prob: {prob_str}  ·  "
                             f"Med: {med_state}"
@@ -1110,7 +1110,7 @@ with tab0:
                     st.markdown("---")
                     st.markdown(
                         '<p class="section-header">'
-                        '🔍 Session Comparison</p>',
+                        'Session Comparison</p>',
                         unsafe_allow_html=True,
                     )
                     st.caption(
@@ -1766,7 +1766,7 @@ with tab2:
         with dl_col1:
             raw_bytes = raw_df.to_csv(sep="\t", index=False, header=False).encode("utf-8")
             st.download_button(
-                label="⬇️ Download raw data (.txt)",
+                label="⬇Download raw data (.txt)",
                 data=raw_bytes,
                 file_name=f"gait_raw_{ts}.txt",
                 mime="text/plain",
@@ -1775,7 +1775,7 @@ with tab2:
         with dl_col2:
             filtered_bytes = filtered_df.to_csv(sep="\t", index=False, header=False).encode("utf-8")
             st.download_button(
-                label="⬇️ Download filtered data (.txt)",
+                label="⬇Download filtered data (.txt)",
                 data=filtered_bytes,
                 file_name=f"gait_filtered_{ts}.txt",
                 mime="text/plain",
