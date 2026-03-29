@@ -1,6 +1,8 @@
 import argparse
+import csv
 import os
 import glob
+import threading
 import streamlit as st
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -21,6 +23,7 @@ import numpy as np
 import joblib
 import time
 import serial
+from serial.tools import list_ports as _list_ports_mod
 import plotly.graph_objects as go
 from io import StringIO
 from scipy.interpolate import interp1d
@@ -140,20 +143,46 @@ BAUD_RATE = 115200
 SERIAL_TIMEOUT = 1.0
 LIVE_SAMPLE_RATE_HZ = 100
 SAMPLE_INTERVAL = 1.0 / LIVE_SAMPLE_RATE_HZ
-SERIAL_PORT_LEFT = "COM8"
-SERIAL_PORT_RIGHT = "COM11"
+SERIAL_PORT_LEFT = "/dev/tty.GaitSenseESP3214"
+SERIAL_PORT_RIGHT = "/dev/tty.GaitSenseESP3215"
+SERIAL_OPEN_STAGGER_SEC = 0.35  # delay before opening 2nd port (Bluetooth)
 NUM_SENSORS = 8
 ADC_MAX = 4095
 SORT_ORDER_LEFT = [5,4,6,3,7,2,0,1]
 SORT_ORDER_RIGHT = [5,6,4,7,3,0,2,1]
-UI_FORCE_DT = 0.10
-UI_COP_DT = 0.35
-UI_TABLE_DT = 0.35
+# Live capture: single interval for all Streamlit updates when UI is enabled
+LIVE_UI_UPDATE_INTERVAL_DEFAULT = 1.0
 
 FORCE_LASER_THRESHOLD = 150.0
 
+
+def _enumerate_serial_ports():
+    """Return list of ListPortInfo (may be empty if no adapters or scan fails)."""
+    try:
+        return list(_list_ports_mod.comports())
+    except Exception:
+        return []
+
+
+def _serial_port_dropdown_label(info):
+    d = info.device
+    desc = (info.description or "").strip() or "Serial device"
+    return f"{desc} — {d}"
+
+
 l = [(-500, -800), (-700, -400), (-300, -400), (-700, 0), (-300, 0), (-700, 400), (-300, 400), (-500, 800)]
 r = [(500, -800), (700, -400), (300, -400), (700, 0), (300, 0), (700, 400), (300, 400), (500, 800)]
+
+
+def _foot_buffer_to_csv_bytes(buf):
+    """Per-foot samples: list of (unix_time, length-8 ndarray) → CSV bytes (timestamp_unix + s0..s7)."""
+    bio = StringIO()
+    w = csv.writer(bio)
+    w.writerow(["timestamp_unix"] + [f"s{i}" for i in range(NUM_SENSORS)])
+    for t, v in sorted(buf, key=lambda x: x[0]):
+        w.writerow([float(t)] + [float(v[i]) for i in range(NUM_SENSORS)])
+    return bio.getvalue().encode("utf-8")
+
 
 _COL_TIME      = 0
 _COL_SUM_LEFT  = 17
@@ -338,130 +367,336 @@ def _parse_sensor_line(line):
     return np.clip(vals, 0, ADC_MAX)
 
 
-def collect_live_gait_data(duration=20, ser_left=None, ser_right=None):
+class _SerialBag:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._ports = []
+
+    def add(self, ser):
+        with self._lock:
+            self._ports.append(ser)
+
+    def close_all(self):
+        with self._lock:
+            for s in self._ports:
+                try:
+                    if s.is_open:
+                        s.close()
+                except Exception:
+                    pass
+
+
+def _buffer_to_time_series(buf):
+    """List of (t, vec8) -> (t_arr (n,), V (n,8)) with duplicate times averaged."""
+    if not buf:
+        return None, None
+    buf = sorted(buf, key=lambda x: x[0])
+    times = []
+    verts = []
+    t_cur = buf[0][0]
+    v_sum = buf[0][1].copy()
+    cnt = 1
+    for t, v in buf[1:]:
+        if abs(t - t_cur) < 1e-12:
+            v_sum += v
+            cnt += 1
+        else:
+            times.append(t_cur)
+            verts.append(v_sum / cnt)
+            t_cur, v_sum, cnt = t, v.copy(), 1
+    times.append(t_cur)
+    verts.append(v_sum / cnt)
+    return np.array(times, dtype=np.float64), np.vstack(verts)
+
+
+def _interp_channels(t_src, v_src, t_grid):
+    out = np.empty((len(t_grid), v_src.shape[1]), dtype=np.float64)
+    for c in range(v_src.shape[1]):
+        out[:, c] = np.interp(t_grid, t_src, v_src[:, c])
+    return out
+
+
+def _merge_lr_buffers_to_dataframe(left_buf, right_buf, wall_t0, dt=SAMPLE_INTERVAL):
+    """100 Hz grid; time column = seconds since wall_t0; forces in N; sums in cols 17–18."""
+    tl, Vl = _buffer_to_time_series(left_buf)
+    tr, Vr = _buffer_to_time_series(right_buf)
+    if tl is None or tr is None:
+        raise ValueError("Left or right buffer is empty — check serial connections.")
+    t0 = min(float(tl[0]), float(tr[0]))
+    t1 = max(float(tl[-1]), float(tr[-1]))
+    span = t1 - t0
+    if span < 0:
+        raise ValueError("Invalid time span in merged buffers.")
+    n = max(1, int(round(span / dt)))
+    t_grid = t0 + dt * np.arange(n, dtype=np.float64)
+    left_i = _interp_channels(tl, Vl, t_grid)
+    right_i = _interp_channels(tr, Vr, t_grid)
+    rows = []
+    for i in range(n):
+        li = left_i[i]
+        ri = right_i[i]
+        sl = float(np.sum(li))
+        sr = float(np.sum(ri))
+        rows.append([float(t_grid[i] - wall_t0)] + li.tolist() + ri.tolist() + [sl, sr])
+    return pd.DataFrame(rows)
+
+
+def _live_foot_worker(
+    ser,
+    sort_order,
+    stop_event,
+    buffer,
+    buf_lock,
+    state_lock,
+    last_sample,
+    label,
+    serial_bag,
+):
+    if serial_bag is not None:
+        serial_bag.add(ser)
+    while not stop_event.is_set():
+        try:
+            raw = ser.readline()
+        except serial.SerialException:
+            break
+        if stop_event.is_set():
+            break
+        line = raw.decode("utf-8", errors="replace").strip()
+        if not line:
+            continue
+        vl = _parse_sensor_line(line)
+        if vl is None:
+            continue
+        fl = [resistance_to_force(analog_to_resistance(int(v))) for v in vl]
+        fl = [fl[i] for i in sort_order]
+        fl_arr = np.array(fl, dtype=np.float64)
+        t = time.time()
+        with buf_lock:
+            buffer.append((t, fl_arr.copy()))
+        with state_lock:
+            last_sample[label] = (t, tuple(fl))
+
+
+def collect_live_gait_data(
+    duration=20,
+    ser_left=None,
+    ser_right=None,
+    *,
+    sample_interval=None,
+    live_progress=None,
+    live_time=None,
+    live_chart=None,
+    live_left=None,
+    live_right=None,
+    ui_update_interval=LIVE_UI_UPDATE_INTERVAL_DEFAULT,
+    hide_all_live_ui=False,
+):
+    """
+    Each foot is read on its own thread (full serial line rate).
+
+    If ``hide_all_live_ui`` is True, Streamlit is not updated during capture.
+    Otherwise live widgets (progress, force sum chart, sensor tables) refresh together
+    every ``ui_update_interval`` seconds.
+
+    After ``duration``, samples merge to a uniform grid (``sample_interval``, default 0.01 s = 100 Hz).
+
+    Returns merged ``DataFrame``, live COP lists, velocities, and per-foot CSV bytes (timestamp_unix + s0..s7).
+    """
+    merge_dt = SAMPLE_INTERVAL if sample_interval is None else float(sample_interval)
     own_ports = False
     if ser_left is None or ser_right is None or not getattr(ser_left, "is_open", True) or not getattr(ser_right, "is_open", True):
-        ser_left  = serial.Serial(SERIAL_PORT_LEFT,  BAUD_RATE, timeout=SERIAL_TIMEOUT)
+        ser_left = serial.Serial(SERIAL_PORT_LEFT, BAUD_RATE, timeout=SERIAL_TIMEOUT)
+        time.sleep(SERIAL_OPEN_STAGGER_SEC)
         ser_right = serial.Serial(SERIAL_PORT_RIGHT, BAUD_RATE, timeout=SERIAL_TIMEOUT)
         own_ports = True
         time.sleep(1.0)
+
     ser_left.reset_input_buffer()
     ser_right.reset_input_buffer()
-    data, cop_x, cop_y, velocities = [], [], [], [0]
-    start, t0 = time.perf_counter(), time.perf_counter()
-    last_sample_time = None
-    last_force_update = 0.0
-    last_cop_update = 0.0
-    last_table_update = 0.0
+    wall_t0 = time.time()
+    start = time.perf_counter()
+    t0 = start
 
-    last_laser_left  = None
+    left_buf, right_buf = [], []
+    buf_lock = threading.Lock()
+    state_lock = threading.Lock()
+    last_sample = {"L": None, "R": None}
+    stop_event = threading.Event()
+    bag = _SerialBag() if own_ports else None
+
+    t_left = threading.Thread(
+        target=_live_foot_worker,
+        args=(
+            ser_left,
+            SORT_ORDER_LEFT,
+            stop_event,
+            left_buf,
+            buf_lock,
+            state_lock,
+            last_sample,
+            "L",
+            bag,
+        ),
+        daemon=True,
+    )
+    t_right = threading.Thread(
+        target=_live_foot_worker,
+        args=(
+            ser_right,
+            SORT_ORDER_RIGHT,
+            stop_event,
+            right_buf,
+            buf_lock,
+            state_lock,
+            last_sample,
+            "R",
+            bag,
+        ),
+        daemon=True,
+    )
+    t_left.start()
+    t_right.start()
+
+    cop_x, cop_y, velocities = [], [], [0]
+    prev_cop_wall_t = None
+    last_ui_refresh = 0.0
+    ui_dt = max(float(ui_update_interval), 0.05)
+    last_laser_left = None
     last_laser_right = None
 
-    while time.perf_counter() - start < duration:
-        try:
-            line_left  = _read_latest_line(ser_left)
-            line_right = _read_latest_line(ser_right)
-            if not line_left or not line_right:
-                continue
-
-            vl = _parse_sensor_line(line_left)
-            vr = _parse_sensor_line(line_right)
-            if vl is None or vr is None:
-                continue
-
-            fl = [resistance_to_force(analog_to_resistance(int(v))) for v in vl]
-            fr = [resistance_to_force(analog_to_resistance(int(v))) for v in vr]
-            fl = [fl[i] for i in SORT_ORDER_LEFT]
-            fr = [fr[i] for i in SORT_ORDER_RIGHT]
-
+    try:
+        while time.perf_counter() - start < duration:
             t = time.perf_counter() - t0
-            if last_sample_time is not None and (t - last_sample_time) < SAMPLE_INTERVAL:
+            t_wall = time.time() - wall_t0
+
+            with state_lock:
+                Ls = last_sample.get("L")
+                Rs = last_sample.get("R")
+
+            fl = fr = None
+            sum_left = sum_right = 0.0
+            if Ls is not None and Rs is not None:
+                fl = np.asarray(Ls[1], dtype=float)
+                fr = np.asarray(Rs[1], dtype=float)
+                sum_left, sum_right = float(fl.sum()), float(fr.sum())
+
+                desired_right = b"R1\n" if sum_right > FORCE_LASER_THRESHOLD else b"R0\n"
+                desired_left = b"L1\n" if sum_left > FORCE_LASER_THRESHOLD else b"L0\n"
+                if desired_right != last_laser_right:
+                    try:
+                        ser_right.write(desired_right)
+                    except Exception:
+                        pass
+                    last_laser_right = desired_right
+                if desired_left != last_laser_left:
+                    try:
+                        ser_left.write(desired_left)
+                    except Exception:
+                        pass
+                    last_laser_left = desired_left
+
+                total_force = sum_left + sum_right
+                if total_force > 0:
+                    cop_x_val = sum(fl[i] * l[i][0] for i in range(8)) + sum(fr[i] * r[i][0] for i in range(8))
+                    cop_y_val = sum(fl[i] * l[i][1] for i in range(8)) + sum(fr[i] * r[i][1] for i in range(8))
+                    cop_x_val /= total_force
+                    cop_y_val /= total_force
+                    cop_x.append(cop_x_val)
+                    cop_y.append(cop_y_val)
+                    if len(cop_x) > 1 and prev_cop_wall_t is not None:
+                        dtw = t_wall - prev_cop_wall_t
+                        dx, dy = cop_x[-1] - cop_x[-2], cop_y[-1] - cop_y[-2]
+                        velocities.append(
+                            np.sqrt(dx**2 + dy**2) / dtw if dtw > 1e-9 else 0.0
+                        )
+                    else:
+                        velocities.append(0.0)
+                    prev_cop_wall_t = t_wall
+
+            if hide_all_live_ui:
+                time.sleep(min(0.05, max(0.0, duration - (time.perf_counter() - start))))
                 continue
-            last_sample_time = t
 
-            t_csv = len(data) * SAMPLE_INTERVAL
+            if t - last_ui_refresh < ui_dt:
+                time.sleep(min(0.05, max(0.0, duration - (time.perf_counter() - start))))
+                continue
 
-            sum_left, sum_right = sum(fl), sum(fr)
+            last_ui_refresh = t
+            progress = min(1.0, (time.perf_counter() - start) / duration)
+            time_md = f"### ⏱ **{t_wall:.3f}s** wall · {duration}s target"
 
-            desired_right = b"R1\n" if sum_right  > FORCE_LASER_THRESHOLD else b"R0\n"
-            desired_left  = b"L1\n" if sum_left > FORCE_LASER_THRESHOLD else b"L0\n"
+            if fl is None or fr is None:
+                if live_progress is not None:
+                    live_progress.progress(progress)
+                if live_time is not None:
+                    live_time.markdown(time_md + "\n\n*Waiting for both feet…*")
+                time.sleep(min(0.05, max(0.0, duration - (time.perf_counter() - start))))
+                continue
 
-            if desired_right != last_laser_right:
-                try:
-                    ser_right.write(desired_right)
-                except Exception:
-                    pass
-                last_laser_right = desired_right
-
-            if desired_left != last_laser_left:
-                try:
-                    ser_left.write(desired_left)
-                except Exception:
-                    pass
-                last_laser_left = desired_left
-
-            total_force = sum_left + sum_right
-            if total_force > 0:
-                cop_x_val = sum(fl[i] * l[i][0] for i in range(8)) + sum(fr[i] * r[i][0] for i in range(8))
-                cop_y_val = sum(fl[i] * l[i][1] for i in range(8)) + sum(fr[i] * r[i][1] for i in range(8))
-                cop_x_val /= total_force
-                cop_y_val /= total_force
-                cop_x.append(cop_x_val)
-                cop_y.append(cop_y_val)
-                if len(cop_x) > 1:
-                    dx, dy = cop_x[-1] - cop_x[-2], cop_y[-1] - cop_y[-2]
-                    velocities.append(np.sqrt(dx**2 + dy**2) / SAMPLE_INTERVAL)
-                else:
-                    velocities.append(0)
-            data.append([t_csv] + fl + fr + [sum_left, sum_right])
-
-            if t - last_force_update >= UI_FORCE_DT:
-                progress = min(1.0, t / duration)
+            t_csv = t_wall
+            if live_progress is not None:
                 live_progress.progress(progress)
-                live_time.markdown(f"### ⏱ **{t:.1f}s** / {duration}s")
-                new_entry = pd.DataFrame({"Time": [t_csv], "Sum Left": [sum_left],
-                                          "Sum Right": [sum_right]}).set_index("Time")
+            if live_time is not None:
+                live_time.markdown(time_md)
+
+            if live_chart is not None:
+                new_entry = pd.DataFrame(
+                    {"Time": [t_csv], "Sum Left": [sum_left], "Sum Right": [sum_right]}
+                ).set_index("Time")
                 live_chart.add_rows(new_entry)
-                last_force_update = t
 
-            if len(cop_x) > 0 and t - last_cop_update >= UI_COP_DT:
-                display_points = min(120, len(cop_x))
-                fig_cop = go.Figure()
-                fig_cop.add_trace(go.Scatter(x=cop_x[-display_points:], y=cop_y[-display_points:],
-                                             mode="lines", line=dict(color="#f87171", width=2),
-                                             name="COP Path"))
-                fig_cop.update_layout(xaxis_title="COP X", yaxis_title="COP Y", height=300,
-                                      showlegend=False, yaxis=dict(scaleanchor="x", scaleratio=1),
-                                      **_dark_layout(margin=dict(t=20, b=40, l=40, r=20)))
-                fig_cop.update_xaxes(showgrid=True, gridcolor=_GRID_COLOR,
-                                     zeroline=True, zerolinecolor=_ZERO_COLOR, color=_AXIS_COLOR)
-                fig_cop.update_yaxes(showgrid=True, gridcolor=_GRID_COLOR,
-                                     zeroline=True, zerolinecolor=_ZERO_COLOR, color=_AXIS_COLOR)
-                live_cop_chart.plotly_chart(fig_cop, use_container_width=True)
-                last_cop_update = t
-
-            if t - last_table_update >= UI_TABLE_DT:
+            if live_left is not None and live_right is not None:
                 left_data = [[f"L{i+1}", f"{fl[i]:.1f}"] for i in range(8)]
                 left_data.append(["**Sum Left**", f"**{sum_left:.1f}**"])
-                live_left.dataframe(pd.DataFrame(left_data, columns=["Sensor", "Force (N)"]),
-                                    use_container_width=True, hide_index=True)
+                live_left.dataframe(
+                    pd.DataFrame(left_data, columns=["Sensor", "Force (N)"]),
+                    use_container_width=True,
+                    hide_index=True,
+                )
                 right_data = [[f"R{i+1}", f"{fr[i]:.1f}"] for i in range(8)]
                 right_data.append(["**Sum Right**", f"**{sum_right:.1f}**"])
-                live_right.dataframe(pd.DataFrame(right_data, columns=["Sensor", "Force (N)"]),
-                                     use_container_width=True, hide_index=True)
-                last_table_update = t
-        except Exception:
-            continue
+                live_right.dataframe(
+                    pd.DataFrame(right_data, columns=["Sensor", "Force (N)"]),
+                    use_container_width=True,
+                    hide_index=True,
+                )
 
-    try: ser_right.write(b"R0\n")
-    except Exception: pass
-    try: ser_left.write(b"L0\n")
-    except Exception: pass
+            time.sleep(min(0.05, max(0.0, duration - (time.perf_counter() - start))))
+    finally:
+        stop_event.set()
+        if bag is not None:
+            bag.close_all()
+        t_left.join(timeout=5.0)
+        t_right.join(timeout=5.0)
+
+    try:
+        ser_right.write(b"R0\n")
+    except Exception:
+        pass
+    try:
+        ser_left.write(b"L0\n")
+    except Exception:
+        pass
+
+    try:
+        raw_df = _merge_lr_buffers_to_dataframe(left_buf, right_buf, wall_t0, dt=merge_dt)
+    except ValueError:
+        raw_df = pd.DataFrame()
+
+    left_csv_bytes = _foot_buffer_to_csv_bytes(left_buf)
+    right_csv_bytes = _foot_buffer_to_csv_bytes(right_buf)
 
     if own_ports:
-        ser_left.close()
-        ser_right.close()
-    return pd.DataFrame(data), cop_x, cop_y, velocities
+        try:
+            ser_left.close()
+        except Exception:
+            pass
+        try:
+            ser_right.close()
+        except Exception:
+            pass
+
+    return raw_df, cop_x, cop_y, velocities, left_csv_bytes, right_csv_bytes
 
 
 # ── Backward-compat helpers for sessions stored before XGBoost removal ──────
@@ -952,7 +1187,9 @@ with tab0:
                     height=200,
                     **_dark_layout(margin=dict(t=40, b=10, l=50, r=20)),
                 )
-                st.plotly_chart(fig_cal, use_container_width=True)
+                st.plotly_chart(
+                    fig_cal, use_container_width=True, key="tab0_dash_walk_calendar"
+                )
 
                 # Simple legend
                 st.markdown(
@@ -1536,7 +1773,9 @@ with tab0:
                             ),
                         )
                         st.plotly_chart(
-                            fig_radar, use_container_width=True
+                            fig_radar,
+                            use_container_width=True,
+                            key="tab0_session_compare_radar",
                         )
                         st.caption(
                             "Values normalised to [0–1] based on this "
@@ -1555,11 +1794,21 @@ with tab1:
         st.markdown('<p class="section-header">Gait Visualisation</p>', unsafe_allow_html=True)
         col1, col2 = st.columns(2, gap="large")
         with col1:
-            st.plotly_chart(make_cop_figure(df), use_container_width=True)
+            st.plotly_chart(
+                make_cop_figure(df),
+                use_container_width=True,
+                key="tab1_upload_cop_trajectories",
+            )
         with col2:
-            st.plotly_chart(make_velocity_figure(df[25].values.tolist()), use_container_width=True)
+            st.plotly_chart(
+                make_velocity_figure(df[25].values.tolist()),
+                use_container_width=True,
+                key="tab1_upload_cop_velocity",
+            )
         if gait_fig is not None:
-            st.plotly_chart(gait_fig, use_container_width=True)
+            st.plotly_chart(
+                gait_fig, use_container_width=True, key="tab1_upload_gait_cycle_force"
+            )
         else:
             st.info("Not enough gait cycles detected to plot force vs cycle phase.")
         st.markdown("---")
@@ -1572,8 +1821,14 @@ with tab1:
 
 # ── TAB 2: Live sensor collection ───────────────────────────────────────────
 with tab2:
-    if "live_ser_left"  not in st.session_state: st.session_state.live_ser_left  = None
-    if "live_ser_right" not in st.session_state: st.session_state.live_ser_right = None
+    if "live_ser_left" not in st.session_state:
+        st.session_state.live_ser_left = None
+    if "live_ser_right" not in st.session_state:
+        st.session_state.live_ser_right = None
+    if "live_bound_left" not in st.session_state:
+        st.session_state.live_bound_left = None
+    if "live_bound_right" not in st.session_state:
+        st.session_state.live_bound_right = None
 
     # ── Collection Duration Picker ──────────────────────────────────────────
     st.markdown("""
@@ -1681,6 +1936,75 @@ with tab2:
     st.markdown('</div>', unsafe_allow_html=True)
     # ── End Duration Picker ─────────────────────────────────────────────────
 
+    LIVE_UI_NONE = "No UI updates during capture"
+    LIVE_UI_PERIODIC = "Update UI on an interval"
+
+    live_ui_mode = st.radio(
+        "Live view during capture",
+        [LIVE_UI_NONE, LIVE_UI_PERIODIC],
+        index=0,
+        key="live_ui_mode_radio",
+        help="Each foot is read on its own thread, then merged to 100 Hz. "
+        "Turning UI off avoids Streamlit redraws while recording.",
+    )
+
+    ui_interval = LIVE_UI_UPDATE_INTERVAL_DEFAULT
+    if live_ui_mode == LIVE_UI_PERIODIC:
+        ui_interval = st.slider(
+            "UI update interval (seconds)",
+            min_value=0.25,
+            max_value=5.0,
+            value=LIVE_UI_UPDATE_INTERVAL_DEFAULT,
+            step=0.25,
+            key="live_ui_interval_slider",
+        )
+
+    st.markdown('<p class="section-header">Bluetooth / serial (per foot)</p>', unsafe_allow_html=True)
+    _comports = _enumerate_serial_ports()
+    _port_row1, _port_row2 = st.columns([1, 1])
+    with _port_row1:
+        if _comports:
+            _devs = [c.device for c in _comports]
+            _fmt = {c.device: _serial_port_dropdown_label(c) for c in _comports}
+            _ix_l = _devs.index(SERIAL_PORT_LEFT) if SERIAL_PORT_LEFT in _devs else 0
+            st.selectbox(
+                "Left foot",
+                options=_devs,
+                format_func=lambda d, m=_fmt: m.get(d, d),
+                index=_ix_l,
+                key="live_port_left_dd",
+            )
+        else:
+            st.text_input(
+                "Left foot (device path)",
+                value=SERIAL_PORT_LEFT,
+                key="live_port_left_txt",
+                help="No serial ports detected; enter e.g. /dev/tty.GaitSenseESP3214 or COM3",
+            )
+    with _port_row2:
+        if _comports:
+            _devs_r = [c.device for c in _comports]
+            _fmt_r = {c.device: _serial_port_dropdown_label(c) for c in _comports}
+            _ix_r = _devs_r.index(SERIAL_PORT_RIGHT) if SERIAL_PORT_RIGHT in _devs_r else 0
+            st.selectbox(
+                "Right foot",
+                options=_devs_r,
+                format_func=lambda d, m=_fmt_r: m.get(d, d),
+                index=_ix_r,
+                key="live_port_right_dd",
+            )
+        else:
+            st.text_input(
+                "Right foot (device path)",
+                value=SERIAL_PORT_RIGHT,
+                key="live_port_right_txt",
+                help="No serial ports detected; enter device path for the second insole.",
+            )
+    if st.button("Refresh port list", key="live_serial_refresh"):
+        st.rerun()
+    if not _comports:
+        st.caption("No serial devices found by the OS. Pair Bluetooth first, then refresh or type paths above.")
+
     col_btn, col_disc, _ = st.columns([1, 1, 2])
     with col_btn:
         start_live = st.button("Start Live Collection", type="primary", use_container_width=True)
@@ -1699,57 +2023,130 @@ with tab2:
             pass
         st.session_state.live_ser_left = None
         st.session_state.live_ser_right = None
+        st.session_state.live_bound_left = None
+        st.session_state.live_bound_right = None
         st.info("Devices disconnected.")
 
     if start_live:
         st.markdown("---")
         st.markdown('<p class="section-header">Live Data Collection</p>', unsafe_allow_html=True)
         live_container = st.container()
-        live_progress  = live_container.progress(0)
-        live_time      = live_container.empty()
-        st.markdown("")
-        chart_col1, chart_col2 = live_container.columns([1, 1])
-        with chart_col1:
-            st.markdown("**Force Sum**")
-            live_chart = st.line_chart(pd.DataFrame(columns=["Sum Left", "Sum Right"]))
-        with chart_col2:
-            st.markdown("**COP Trajectory**")
-            live_cop_chart = st.empty()
-        st.markdown("")
-        table_col1, table_col2 = live_container.columns(2)
-        with table_col1:
-            st.markdown("**Left Foot Forces**")
-            live_left = st.empty()
-        with table_col2:
-            st.markdown("**Right Foot Forces**")
-            live_right = st.empty()
 
-        need_open = (st.session_state.live_ser_left is None or st.session_state.live_ser_right is None
-                     or not getattr(st.session_state.live_ser_left,  "is_open", True)
-                     or not getattr(st.session_state.live_ser_right, "is_open", True))
+        if live_ui_mode == LIVE_UI_NONE:
+            live_container.info(
+                "Capturing with **no** live Streamlit updates. "
+                "Progress will not refresh until recording finishes."
+            )
+            live_progress = live_time = None
+            live_chart = live_left = live_right = None
+            hide_all_live_ui = True
+        else:
+            live_container.info(
+                f"Progress, force sum chart, and sensor tables refresh every **{ui_interval:.2f} s**."
+            )
+            live_progress = live_container.progress(0)
+            live_time = live_container.empty()
+            st.markdown("")
+            st.markdown("**Force Sum**")
+            live_chart = st.line_chart(
+                pd.DataFrame(columns=["Sum Left", "Sum Right"]),
+                use_container_width=True,
+            )
+            st.markdown("")
+            table_col1, table_col2 = live_container.columns(2)
+            with table_col1:
+                st.markdown("**Left Foot Forces**")
+                live_left = st.empty()
+            with table_col2:
+                st.markdown("**Right Foot Forces**")
+                live_right = st.empty()
+            hide_all_live_ui = False
+
+        if _enumerate_serial_ports():
+            port_left = str(st.session_state.get("live_port_left_dd", SERIAL_PORT_LEFT)).strip()
+            port_right = str(st.session_state.get("live_port_right_dd", SERIAL_PORT_RIGHT)).strip()
+        else:
+            port_left = str(st.session_state.get("live_port_left_txt", SERIAL_PORT_LEFT) or SERIAL_PORT_LEFT).strip()
+            port_right = str(st.session_state.get("live_port_right_txt", SERIAL_PORT_RIGHT) or SERIAL_PORT_RIGHT).strip()
+
+        if port_left == port_right:
+            st.error("Left and right foot must use two different serial ports.")
+            st.stop()
+
+        ser_left_ok = (
+            st.session_state.live_ser_left is not None
+            and getattr(st.session_state.live_ser_left, "is_open", False)
+        )
+        ser_right_ok = (
+            st.session_state.live_ser_right is not None
+            and getattr(st.session_state.live_ser_right, "is_open", False)
+        )
+        bound_l = st.session_state.get("live_bound_left")
+        bound_r = st.session_state.get("live_bound_right")
+        ports_match = bound_l == port_left and bound_r == port_right
+        need_open = (not ser_left_ok or not ser_right_ok or not ports_match)
+
         if need_open:
             try:
                 for p in ("live_ser_left", "live_ser_right"):
                     s = st.session_state.get(p)
                     if s is not None:
-                        try: s.close()
-                        except Exception: pass
-                st.session_state.live_ser_left  = serial.Serial(SERIAL_PORT_LEFT,  BAUD_RATE, timeout=SERIAL_TIMEOUT)
-                st.session_state.live_ser_right = serial.Serial(SERIAL_PORT_RIGHT, BAUD_RATE, timeout=SERIAL_TIMEOUT)
+                        try:
+                            s.close()
+                        except Exception:
+                            pass
+                st.session_state.live_ser_left = serial.Serial(
+                    port_left, BAUD_RATE, timeout=SERIAL_TIMEOUT
+                )
+                time.sleep(SERIAL_OPEN_STAGGER_SEC)
+                st.session_state.live_ser_right = serial.Serial(
+                    port_right, BAUD_RATE, timeout=SERIAL_TIMEOUT
+                )
                 time.sleep(1.0)
+                st.session_state.live_bound_left = port_left
+                st.session_state.live_bound_right = port_right
             except serial.SerialException as e:
                 st.session_state.live_ser_left = None
                 st.session_state.live_ser_right = None
+                st.session_state.live_bound_left = None
+                st.session_state.live_bound_right = None
                 st.error(f"Cannot open serial ports: {e}.")
                 st.stop()
 
-        raw_df, cop_x, cop_y, velocities = collect_live_gait_data(
-            duration,
+        _collect_kw = dict(
+            duration=duration,
             ser_left=st.session_state.live_ser_left,
             ser_right=st.session_state.live_ser_right,
+            sample_interval=SAMPLE_INTERVAL,
+            live_progress=live_progress,
+            live_time=live_time,
+            live_chart=live_chart,
+            live_left=live_left,
+            live_right=live_right,
+            ui_update_interval=ui_interval,
+            hide_all_live_ui=hide_all_live_ui,
         )
-        live_progress.empty()
-        st.success("Collection complete!")
+        if hide_all_live_ui:
+            with st.spinner("Recording…"):
+                raw_df, cop_x, cop_y, velocities, left_csv_bytes, right_csv_bytes = collect_live_gait_data(
+                    **_collect_kw
+                )
+        else:
+            raw_df, cop_x, cop_y, velocities, left_csv_bytes, right_csv_bytes = collect_live_gait_data(
+                **_collect_kw
+            )
+
+        if live_progress is not None:
+            live_progress.empty()
+
+        if raw_df.empty:
+            st.error(
+                "No merged gait data (missing left/right samples or merge failed). "
+                "Check both serial connections and try again."
+            )
+            st.stop()
+
+        st.success("Collection complete! (per-foot threads → merged @ 100 Hz)")
 
         col_names = (["timestamp"] + [f"L{i}" for i in range(8)]
                      + [f"R{i}" for i in range(8)] + ["sum_left", "sum_right"])
@@ -1761,26 +2158,51 @@ with tab2:
             filtered_df = filter_raw_df(raw_df)
         # ─────────────────────────────────────────────────────────────────────
 
-        # ── Download buttons: raw and filtered side by side ──────────────────
-        dl_col1, dl_col2 = st.columns(2)
+        # ── Download: merged gait (.txt) + per-foot native-rate CSVs ───────────
+        st.markdown("**Downloads**")
+        dl_col1, dl_col2, dl_col3, dl_col4 = st.columns(4)
         with dl_col1:
             raw_bytes = raw_df.to_csv(sep="\t", index=False, header=False).encode("utf-8")
             st.download_button(
-                label="⬇Download raw data (.txt)",
+                label="⬇Merged raw (.txt)",
                 data=raw_bytes,
                 file_name=f"gait_raw_{ts}.txt",
                 mime="text/plain",
                 use_container_width=True,
+                key="dl_live_merged_raw_txt",
             )
         with dl_col2:
             filtered_bytes = filtered_df.to_csv(sep="\t", index=False, header=False).encode("utf-8")
             st.download_button(
-                label="⬇Download filtered data (.txt)",
+                label="⬇Merged filtered (.txt)",
                 data=filtered_bytes,
                 file_name=f"gait_filtered_{ts}.txt",
                 mime="text/plain",
                 use_container_width=True,
+                key="dl_live_merged_filt_txt",
             )
+        with dl_col3:
+            st.download_button(
+                label="⬇Left foot (.csv)",
+                data=left_csv_bytes,
+                file_name=f"gait_left_{ts}.csv",
+                mime="text/csv",
+                use_container_width=True,
+                key="dl_live_left_foot_csv",
+            )
+        with dl_col4:
+            st.download_button(
+                label="⬇Right foot (.csv)",
+                data=right_csv_bytes,
+                file_name=f"gait_right_{ts}.csv",
+                mime="text/csv",
+                use_container_width=True,
+                key="dl_live_right_foot_csv",
+            )
+        st.caption(
+            "Left/right CSV: `timestamp_unix` + `s0`–`s7` forces (N), native timing from each serial stream; "
+            "merged .txt is 100 Hz for the ML pipeline."
+        )
         # ─────────────────────────────────────────────────────────────────────
 
         raw_df = filtered_df  # all downstream processing uses the filtered data
@@ -1794,15 +2216,27 @@ with tab2:
         st.markdown('<p class="section-header">Complete Gait Visualisation</p>', unsafe_allow_html=True)
         col1, col2 = st.columns(2, gap="large")
         with col1:
-            st.plotly_chart(make_cop_figure(df_cop), use_container_width=True)
+            st.plotly_chart(
+                make_cop_figure(df_cop),
+                use_container_width=True,
+                key="tab2_live_cop_trajectories",
+            )
         with col2:
-            st.plotly_chart(make_velocity_figure(velocities), use_container_width=True)
+            st.plotly_chart(
+                make_velocity_figure(df_cop[25].values.tolist()),
+                use_container_width=True,
+                key="tab2_live_cop_velocity",
+            )
 
         df_raw_indexed = pd.read_csv(StringIO(raw_df.to_csv(sep="\t", index=False, header=False)),
                                      sep="\t", header=None).apply(pd.to_numeric, errors="coerce").fillna(0)
         gait_fig = make_gait_cycle_figure(df_raw_indexed)
         if gait_fig is not None:
-            st.plotly_chart(gait_fig, use_container_width=True)
+            st.plotly_chart(
+                gait_fig,
+                use_container_width=True,
+                key="tab2_live_gait_cycle_force",
+            )
         else:
             st.info("Not enough gait cycles detected to plot force vs cycle phase.")
 
@@ -1875,7 +2309,11 @@ with tab3:
                                   annotation_text="Decision threshold (0.5)",
                                   annotation_position="top left",
                                   annotation_font_color="#f87171")
-                    st.plotly_chart(fig, use_container_width=True)
+                    st.plotly_chart(
+                        fig,
+                        use_container_width=True,
+                        key="tab3_track_pd_probability",
+                    )
 
                 st.markdown('<p class="section-header">Center of Pressure — Spatial</p>', unsafe_allow_html=True)
                 col1, col2, col3 = st.columns(3)
@@ -1889,7 +2327,12 @@ with tab3:
                 ]):
                     with [col1, col2, col3][idx % 3]:
                         f = make_feature_chart(feat, label, color)
-                        if f: st.plotly_chart(f, use_container_width=True)
+                        if f:
+                            st.plotly_chart(
+                                f,
+                                use_container_width=True,
+                                key=f"tab3_track_spatial_{feat}",
+                            )
 
                 st.markdown("---")
                 st.markdown('<p class="section-header">Gait Dynamics</p>', unsafe_allow_html=True)
@@ -1901,17 +2344,32 @@ with tab3:
                 ]):
                     with [col1, col2, col3][idx]:
                         f = make_feature_chart(feat, label, color)
-                        if f: st.plotly_chart(f, use_container_width=True)
+                        if f:
+                            st.plotly_chart(
+                                f,
+                                use_container_width=True,
+                                key=f"tab3_track_dynamics_{feat}",
+                            )
 
                 st.markdown("---")
                 st.markdown('<p class="section-header">Movement Complexity</p>', unsafe_allow_html=True)
                 col1, col2 = st.columns(2)
                 with col1:
                     f = make_feature_chart("jerk_std", "Jerk Std Dev", "#FF4B4B")
-                    if f: st.plotly_chart(f, use_container_width=True)
+                    if f:
+                        st.plotly_chart(
+                            f,
+                            use_container_width=True,
+                            key="tab3_track_jerk_std",
+                        )
                 with col2:
                     f = make_feature_chart("weight_kg", "Body Weight (kg)", "#667eea")
-                    if f: st.plotly_chart(f, use_container_width=True)
+                    if f:
+                        st.plotly_chart(
+                            f,
+                            use_container_width=True,
+                            key="tab3_track_weight_kg",
+                        )
 
                 st.info("Green shading = medication ON  |  Red shading = medication OFF")
                 with st.expander("View All Sessions (raw data)"):
