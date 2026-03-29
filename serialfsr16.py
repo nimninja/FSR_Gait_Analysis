@@ -8,8 +8,8 @@ data = []
 # ----------- Constants -----------
 V_IN = 3.3
 R_FIXED = 10000.0
-SERIAL_PORTS = ['COM3', 'COM5']   # LEFT, RIGHT
-BAUD_RATE = 9600
+SERIAL_PORTS = ['/dev/tty.GaitSenseESP3215', '/dev/tty.GaitSenseESP3214']   # LEFT, RIGHT
+BAUD_RATE = 115200
 NUM_SENSORS = 8
 TARGET_DT = 0.01
 MAX_TIME = 120.1715
@@ -22,11 +22,13 @@ SORT_ORDER_RIGHT = [4, 5, 7, 2, 6, 3, 1, 0]  # change if wiring differs
 
 # ----------- Conversion Functions -----------
 
+
 def analog_to_resistance(analog_val):
     if analog_val <= 0:
         return float('inf')
     v_out = analog_val * V_IN / 4095.0
     return R_FIXED * (V_IN / v_out - 1)
+
 
 def resistance_to_force(resistance):
     if resistance <= 0 or resistance == float('inf'):
