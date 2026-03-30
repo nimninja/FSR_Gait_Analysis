@@ -63,7 +63,7 @@ def compute_per_foot_cop(df):
     return cop_l_x, cop_l_y, cop_r_x, cop_r_y
 
 # ── Low-pass filter for post-collection cleanup ─────────────────────────────
-FILTER_CUTOFF_HZ = 10.0
+FILTER_CUTOFF_HZ = 49.0
 FILTER_ORDER     = 3
 
 def lowpass_filter(signal, cutoff=FILTER_CUTOFF_HZ, fs=None, order=FILTER_ORDER):
@@ -81,11 +81,13 @@ def filter_raw_df(df):
     Returns a new DataFrame; the original is left untouched (kept for download).
     """
     df = df.copy()
+    """
     sensor_cols = [f"L{i}" for i in range(8)] + [f"R{i}" for i in range(8)]
     for col in sensor_cols:
         df[col] = np.maximum(lowpass_filter(df[col].values), 0.0)
     df["sum_left"]  = df[[f"L{i}" for i in range(8)]].sum(axis=1)
     df["sum_right"] = df[[f"R{i}" for i in range(8)]].sum(axis=1)
+    """
     return df
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -140,12 +142,12 @@ st.markdown('<p class="subtitle">AI-Powered Gait Analysis & Parkinson\'s Detecti
 V_IN = 3.3
 R_FIXED = 10000.0
 BAUD_RATE = 115200
-SERIAL_TIMEOUT = 1.0
+SERIAL_TIMEOUT = 2.5
 LIVE_SAMPLE_RATE_HZ = 100
 SAMPLE_INTERVAL = 1.0 / LIVE_SAMPLE_RATE_HZ
 SERIAL_PORT_LEFT = "/dev/tty.GaitSenseESP3214"
 SERIAL_PORT_RIGHT = "/dev/tty.GaitSenseESP3215"
-SERIAL_OPEN_STAGGER_SEC = 0.35  # delay before opening 2nd port (Bluetooth)
+SERIAL_OPEN_STAGGER_SEC = 1.0  # delay before opening 2nd port (Bluetooth)
 NUM_SENSORS = 8
 ADC_MAX = 4095
 SORT_ORDER_LEFT = [5,4,6,3,7,2,0,1]
@@ -342,7 +344,7 @@ def resistance_to_force(res):
     conductance = 1.0 / (res / 1000.0)
     slope = (50 - 10) / (0.25 - 0.05)
     intercept = 10 - slope * 0.05
-    return max(0, slope * conductance + intercept) * 9.81
+    return max(0, 681 * conductance)
 
 
 def _read_latest_line(ser):
