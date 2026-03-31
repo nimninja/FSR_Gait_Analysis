@@ -1,23 +1,10 @@
+#IMPORT VARIOUS REQUIREMENTS
 import argparse
 import csv
 import os
 import glob
 import threading
 import streamlit as st
-
-_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-
-
-def _find_model(*candidates):
-    for name in candidates:
-        for base in (_SCRIPT_DIR, os.getcwd()):
-            p = os.path.normpath(os.path.join(base, name))
-            if os.path.isfile(p):
-                return p
-    raise FileNotFoundError(
-        f"Model file not found. Tried: {list(candidates)} under {_SCRIPT_DIR!r} and cwd."
-    )
-
 import pandas as pd
 import numpy as np
 import joblib
@@ -29,9 +16,24 @@ from io import StringIO
 from scipy.interpolate import interp1d
 from scipy.signal import butter, sosfiltfilt
 from MONGODBGET import get_database
-from copscratch import calculate_COP, COP_features_foot, double_support
+from copscratch import calculate_COP, COP_features_foot, double_support #copscratch file with COP and double support functions, saved in dir
 import datetime
 
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+
+#LOAD ML MODEL
+def _find_model(*candidates):
+    for name in candidates:
+        for base in (_SCRIPT_DIR, os.getcwd()):
+            p = os.path.normpath(os.path.join(base, name))
+            if os.path.isfile(p):
+                return p
+    raise FileNotFoundError(
+        f"Model file not found. Tried: {list(candidates)} under {_SCRIPT_DIR!r} and cwd."
+    )
+
+
+#PER FOOT COP COMPUTATION
 def compute_per_foot_cop(df):
     cop_l_x, cop_l_y = [], []
     cop_r_x, cop_r_y = [], []
@@ -40,21 +42,22 @@ def compute_per_foot_cop(df):
         fl = row[1:9].values
         fr = row[9:17].values
 
-        sum_l = np.sum(fl)
-        sum_r = np.sum(fr)
+        sum_l = np.sum(fl) #sum of left forces
+        sum_r = np.sum(fr) #sum of right forces
 
         if sum_l > 0:
+            #COP Calculation
             lx = sum(fl[i] * l[i][0] for i in range(8)) / sum_l
             ly = sum(fl[i] * l[i][1] for i in range(8)) / sum_l
         else:
             lx, ly = np.nan, np.nan
 
         if sum_r > 0:
+            #COP Calculation
             rx = sum(fr[i] * r[i][0] for i in range(8)) / sum_r
             ry = sum(fr[i] * r[i][1] for i in range(8)) / sum_r
         else:
             rx, ry = np.nan, np.nan
-
         cop_l_x.append(lx)
         cop_l_y.append(ly)
         cop_r_x.append(rx)
@@ -62,24 +65,18 @@ def compute_per_foot_cop(df):
 
     return cop_l_x, cop_l_y, cop_r_x, cop_r_y
 
-# ── Low-pass filter for post-collection cleanup ─────────────────────────────
-FILTER_CUTOFF_HZ = 49.0
+#BUTTERWORTH LOW PASS FILTER
+FILTER_CUTOFF_HZ = 10.0
 FILTER_ORDER     = 3
 
 def lowpass_filter(signal, cutoff=FILTER_CUTOFF_HZ, fs=None, order=FILTER_ORDER):
-    """Zero-phase Butterworth low-pass filter (SOS form, safe for short signals)."""
     if fs is None:
-        fs = LIVE_SAMPLE_RATE_HZ  # resolved at call time, after constants are defined
+        fs = LIVE_SAMPLE_RATE_HZ 
     sos = butter(order, cutoff, btype="low", fs=fs, output="sos")
     return sosfiltfilt(sos, signal)
 
 
 def filter_raw_df(df):
-    """
-    Apply per-channel low-pass filter to the 16 FSR sensor columns of raw_df,
-    clip negatives to zero, and recompute sum_left / sum_right.
-    Returns a new DataFrame; the original is left untouched (kept for download).
-    """
     df = df.copy()
     """
     sensor_cols = [f"L{i}" for i in range(8)] + [f"R{i}" for i in range(8)]
@@ -89,8 +86,8 @@ def filter_raw_df(df):
     df["sum_right"] = df[[f"R{i}" for i in range(8)]].sum(axis=1)
     """
     return df
-# ─────────────────────────────────────────────────────────────────────────────
 
+#STREAMLIT STYLE AND FORMATTING
 st.set_page_config(page_title="GaitSense", layout="wide", initial_sidebar_state="collapsed")
 
 st.markdown("""
@@ -139,6 +136,7 @@ st.markdown("""
 st.markdown('<h1 class="main-title">GaitSense</h1>', unsafe_allow_html=True)
 st.markdown('<p class="subtitle">AI-Powered Gait Analysis & Parkinson\'s Detection</p>', unsafe_allow_html=True)
 
+#LIVE COLLECTION CONSTANTS
 V_IN = 3.3
 R_FIXED = 10000.0
 BAUD_RATE = 115200
@@ -147,14 +145,12 @@ LIVE_SAMPLE_RATE_HZ = 100
 SAMPLE_INTERVAL = 1.0 / LIVE_SAMPLE_RATE_HZ
 SERIAL_PORT_LEFT = "/dev/tty.GaitSenseESP3214"
 SERIAL_PORT_RIGHT = "/dev/tty.GaitSenseESP3215"
-SERIAL_OPEN_STAGGER_SEC = 1.0  # delay before opening 2nd port (Bluetooth)
+SERIAL_OPEN_STAGGER_SEC = 1.0  
 NUM_SENSORS = 8
 ADC_MAX = 4095
 SORT_ORDER_LEFT = [5,4,6,3,7,2,0,1]
 SORT_ORDER_RIGHT = [5,6,4,7,3,0,2,1]
-# Live capture: single interval for all Streamlit updates when UI is enabled
 LIVE_UI_UPDATE_INTERVAL_DEFAULT = 1.0
-
 FORCE_LASER_THRESHOLD = 150.0
 
 
@@ -171,13 +167,12 @@ def _serial_port_dropdown_label(info):
     desc = (info.description or "").strip() or "Serial device"
     return f"{desc} — {d}"
 
-
+#DEFINE FSR LOCATIONS ON THE FOOT
 l = [(-500, -800), (-700, -400), (-300, -400), (-700, 0), (-300, 0), (-700, 400), (-300, 400), (-500, 800)]
 r = [(500, -800), (700, -400), (300, -400), (700, 0), (300, 0), (700, 400), (300, 400), (500, 800)]
 
 
 def _foot_buffer_to_csv_bytes(buf):
-    """Per-foot samples: list of (unix_time, length-8 ndarray) → CSV bytes (timestamp_unix + s0..s7)."""
     bio = StringIO()
     w = csv.writer(bio)
     w.writerow(["timestamp_unix"] + [f"s{i}" for i in range(NUM_SENSORS)])
@@ -206,7 +201,7 @@ def _dark_layout(**extra):
     base.update(extra)
     return base
 
-
+#HEEL STRIKE DETECTION FOR GAIT CYCLE
 def _detect_heel_strikes(force, min_cycle_samples=None):
     if min_cycle_samples is None:
         min_cycle_samples = int(0.35 * _FS)
@@ -224,17 +219,17 @@ def _detect_heel_strikes(force, min_cycle_samples=None):
             kept.append(idx)
     return np.array(kept)
 
-
+#REMOVE BASELINE DRIFT
 def _zero_baseline(y):
     y = np.asarray(y, dtype=float)
     return y - np.linspace(y[0], y[-1], len(y))
 
-
+#ENSURE ALL VALUES ARE POSITIVE
 def _to_positive(y):
     y = np.asarray(y, dtype=float)
     return y - np.min(y)
 
-
+#CONVERT GAIT CYCLES TO % GAIT CYCLE
 def _cycles_to_phase_force(df_raw, strike_indices, col, n_phase=_N_PHASE, max_cycle_duration=None):
     phase  = np.linspace(0, 100, n_phase)
     t_arr  = df_raw[_COL_TIME].values
@@ -292,7 +287,7 @@ def _compute_gait_cycle_stats(df_raw):
         "mean_stride_t": float(np.mean(stride_t)),
     }
 
-
+#PLOT GAIT CYCLE GRAPH
 def make_gait_cycle_figure(df_raw):
     stats = _compute_gait_cycle_stats(df_raw)
     if stats is None:
@@ -332,7 +327,7 @@ def make_gait_cycle_figure(df_raw):
         height=420, **_dark_layout())
     return fig
 
-
+#ANALOG TO VGRF CONVERSIONS
 def analog_to_resistance(val):
     if val <= 0: return float("inf")
     v_out = val * V_IN / 4095.0
@@ -360,6 +355,7 @@ def _read_latest_line(ser):
     return pkt.decode("utf-8", errors="replace").strip() if pkt else ""
 
 
+
 def _parse_sensor_line(line):
     vals = np.fromstring(line, sep=",", dtype=np.int32)
     if vals.size != NUM_SENSORS:
@@ -368,7 +364,7 @@ def _parse_sensor_line(line):
         return None
     return np.clip(vals, 0, ADC_MAX)
 
-
+#MULTITHREADING PER ESP32
 class _SerialBag:
     def __init__(self):
         self._lock = threading.Lock()
@@ -410,14 +406,14 @@ def _buffer_to_time_series(buf):
     verts.append(v_sum / cnt)
     return np.array(times, dtype=np.float64), np.vstack(verts)
 
-
+#INTERPOLATE VALUES TO ENSURE 100 HZ SAMPLING
 def _interp_channels(t_src, v_src, t_grid):
     out = np.empty((len(t_grid), v_src.shape[1]), dtype=np.float64)
     for c in range(v_src.shape[1]):
         out[:, c] = np.interp(t_grid, t_src, v_src[:, c])
     return out
 
-
+#MERGE BOTH LEFT AND RIGHT ESP32 DATA
 def _merge_lr_buffers_to_dataframe(left_buf, right_buf, wall_t0, dt=SAMPLE_INTERVAL):
     """100 Hz grid; time column = seconds since wall_t0; forces in N; sums in cols 17–18."""
     tl, Vl = _buffer_to_time_series(left_buf)
@@ -493,17 +489,7 @@ def collect_live_gait_data(
     ui_update_interval=LIVE_UI_UPDATE_INTERVAL_DEFAULT,
     hide_all_live_ui=False,
 ):
-    """
-    Each foot is read on its own thread (full serial line rate).
-
-    If ``hide_all_live_ui`` is True, Streamlit is not updated during capture.
-    Otherwise live widgets (progress, force sum chart, sensor tables) refresh together
-    every ``ui_update_interval`` seconds.
-
-    After ``duration``, samples merge to a uniform grid (``sample_interval``, default 0.01 s = 100 Hz).
-
-    Returns merged ``DataFrame``, live COP lists, velocities, and per-foot CSV bytes (timestamp_unix + s0..s7).
-    """
+    
     merge_dt = SAMPLE_INTERVAL if sample_interval is None else float(sample_interval)
     own_ports = False
     if ser_left is None or ser_right is None or not getattr(ser_left, "is_open", True) or not getattr(ser_right, "is_open", True):
@@ -701,19 +687,15 @@ def collect_live_gait_data(
     return raw_df, cop_x, cop_y, velocities, left_csv_bytes, right_csv_bytes
 
 
-# ── Backward-compat helpers for sessions stored before XGBoost removal ──────
 def _session_label(s):
-    """Return 'PD' / 'Control' from a session dict, handling old field names."""
     return s.get("label") or s.get("blended_label") or s.get("binary_label") or "N/A"
 
 
 def _session_prob(s):
-    """Return PD probability from a session dict (backward-compat with old blended_prob)."""
     v = s.get("pd_prob")
     if v is not None:
         return v
     return s.get("blended_prob")
-# ─────────────────────────────────────────────────────────────────────────────
 
 
 def run_pd_inference(df, dt=0.01):
@@ -835,7 +817,6 @@ def render_patient_form(form_key):
     return submitted, patient_info
 
 
-# ── PDF export helper ────────────────────────────────────────────────────────
 def generate_day_pdf(patient_doc, sessions_on_date, date):
     """
     Build a clinical PDF summary for one day's walks and return the raw bytes.
@@ -857,9 +838,8 @@ def generate_day_pdf(patient_doc, sessions_on_date, date):
         topMargin=20*mm, bottomMargin=20*mm,
     )
 
-    W = A4[0] - 40*mm   # usable width
+    W = A4[0] - 40*mm
 
-    # ── Colour palette ────────────────────────────────────────────────────────
     NAVY      = colors.HexColor("#0f1b2d")
     BLUE      = colors.HexColor("#1d4ed8")
     LIGHT_BLUE= colors.HexColor("#60a5fa")
@@ -892,7 +872,6 @@ def generate_day_pdf(patient_doc, sessions_on_date, date):
 
     story = []
 
-    # ── Header ────────────────────────────────────────────────────────────────
     patient_name = patient_doc.get("patient_name", "Unknown")
     age          = patient_doc.get("age", "N/A")
     gender       = patient_doc.get("gender", "N/A")
@@ -914,7 +893,6 @@ def generate_day_pdf(patient_doc, sessions_on_date, date):
     story.append(Spacer(1, 4*mm))
     story.append(HRFlowable(width="100%", thickness=1.5, color=BLUE, spaceAfter=4*mm))
 
-    # ── Day summary bar ───────────────────────────────────────────────────────
     n         = len(sessions_on_date)
     pd_count  = sum(1 for s in sessions_on_date if _session_label(s) == "PD")
     ctl_count = n - pd_count
@@ -946,7 +924,6 @@ def generate_day_pdf(patient_doc, sessions_on_date, date):
     story.append(summary_table)
     story.append(Spacer(1, 5*mm))
 
-    # ── Per-walk sections ─────────────────────────────────────────────────────
     for idx, session in enumerate(sessions_on_date):
         ts        = session["timestamp"]
         label     = _session_label(session)
@@ -959,7 +936,6 @@ def generate_day_pdf(patient_doc, sessions_on_date, date):
 
         walk_elems = []
 
-        # Walk title bar
         walk_title_data = [[
             Paragraph(f"Walk {idx+1}  —  {ts.strftime('%H:%M:%S')}", sty("Normal", fontSize=10, textColor=WHITE, fontName="Helvetica-Bold")),
             Paragraph(label, sty("Normal", fontSize=10, textColor=RED if is_pd else GREEN, fontName="Helvetica-Bold", alignment=2)),
@@ -976,7 +952,6 @@ def generate_day_pdf(patient_doc, sessions_on_date, date):
         walk_elems.append(walk_title_table)
         walk_elems.append(Spacer(1, 2*mm))
 
-        # Overview row
         overview_data = [
             [Paragraph("PD Probability", label_sty), Paragraph("Severity", label_sty),
              Paragraph("Medication", label_sty),      Paragraph("Source", label_sty)],
@@ -996,7 +971,6 @@ def generate_day_pdf(patient_doc, sessions_on_date, date):
         walk_elems.append(ov_table)
         walk_elems.append(Spacer(1, 2*mm))
 
-        # COP spatial + gait dynamics in one wide table
         metrics_headers = [
             Paragraph("Std X", label_sty), Paragraph("Std Y", label_sty),
             Paragraph("RMS X", label_sty), Paragraph("Mean Y", label_sty),
@@ -1052,13 +1026,10 @@ def generate_day_pdf(patient_doc, sessions_on_date, date):
     doc.build(story)
     buf.seek(0)
     return buf.read()
-# ─────────────────────────────────────────────────────────────────────────────
 
-
-# ── Four top-level tabs ─────────────────────────────────────────────────────
+#WEBSITE FUNCTIONALITY (CORE STREAMLIT INTERFACE CODING)
 tab0, tab1, tab2, tab3 = st.tabs(["Dashboard", "File Analysis", "Live Continuous Collection", "Patient Tracking"])
 
-# ── TAB 0: Dashboard ─────────────────────────────────────────────────────────
 with tab0:
     dash_name = st.text_input("Patient Name", placeholder="Doe, John", key="dash_patient_name")
 
@@ -1099,15 +1070,12 @@ with tab0:
                     f"day{'s' if len(sorted_dates) != 1 else ''} on record</p>",
                     unsafe_allow_html=True,
                 )
-                # ══════════════════════════════════════════════════════════
-                # 1.  CALENDAR HEATMAP
-                # ══════════════════════════════════════════════════════════
+
                 st.markdown(
                     '<p class="section-header">Walk Activity Calendar</p>',
                     unsafe_allow_html=True,
                 )
 
-                # Per-day walk counts
                 date_walk_count = {d: len(sess_d) for d, sess_d in by_date.items()}
                 max_walks = max(date_walk_count.values()) if date_walk_count else 1
 
@@ -1115,7 +1083,6 @@ with tab0:
                 first_date = all_dates_sorted[0]
                 last_date  = max(all_dates_sorted[-1], today)
 
-                # Align to week boundaries (Monday start)
                 start_monday = first_date - datetime.timedelta(days=first_date.weekday())
                 end_sunday   = last_date + datetime.timedelta(days=(6 - last_date.weekday()))
                 num_weeks    = ((end_sunday - start_monday).days + 1) // 7
@@ -1140,7 +1107,6 @@ with tab0:
                         hover_text[d][w] = f"{cur.strftime('%b %d, %Y')}<br>No walks"
                     cur += datetime.timedelta(days=1)
 
-                # Month labels along the top
                 x_labels = [""] * num_weeks
                 for w in range(num_weeks):
                     ws = start_monday + datetime.timedelta(weeks=w)
@@ -1193,7 +1159,6 @@ with tab0:
                     fig_cal, use_container_width=True, key="tab0_dash_walk_calendar"
                 )
 
-                # Simple legend
                 st.markdown(
                     "<p style='text-align:center;color:#9ca3af;font-size:0.8rem;"
                     "margin-top:-0.5rem'>"
@@ -1201,9 +1166,7 @@ with tab0:
                     unsafe_allow_html=True,
                 )
 
-                # ══════════════════════════════════════════════════════════
-                # 2.  WALK SESSION HISTORY  (existing)
-                # ══════════════════════════════════════════════════════════
+
                 st.markdown(
                     '<p class="section-header">Walk Session History</p>',
                     unsafe_allow_html=True,
@@ -1342,9 +1305,7 @@ with tab0:
                                 f"Source: {test_type}"
                             )
 
-                # ══════════════════════════════════════════════════════════
-                # 3.  SIDE-BY-SIDE SESSION COMPARISON
-                # ══════════════════════════════════════════════════════════
+
                 if len(valid_sessions) >= 2:
                     st.markdown("---")
                     st.markdown(
@@ -1361,7 +1322,6 @@ with tab0:
                         valid_sessions, key=lambda s: s["timestamp"]
                     )
 
-                    # Build human-readable option labels
                     session_labels = []
                     for i, s in enumerate(sorted_sessions):
                         ts  = s["timestamp"]
@@ -1399,7 +1359,6 @@ with tab0:
                         )
                     else:
 
-                        # ── Session overview cards ─────────────────────────
                         def _card_html(session, tag, accent):
                             ts   = session["timestamp"]
                             lbl  = _session_label(session)
@@ -1450,7 +1409,6 @@ with tab0:
 
                         st.markdown("&nbsp;", unsafe_allow_html=True)
 
-                        # ── Comparison table ───────────────────────────────
                         COMPARE_METRICS = [
                             ("PD Probability",    "pd_prob",
                              True,  True,  "%"),
@@ -1490,7 +1448,6 @@ with tab0:
                                 if i % 2 == 0 else "transparent"
                             )
 
-                            # Categorical (severity)
                             if higher_is_worse is None and not is_pct:
                                 va_s = str(va) if va else "N/A"
                                 vb_s = str(vb) if vb else "N/A"
@@ -1521,7 +1478,6 @@ with tab0:
                                 )
                                 continue
 
-                            # Numeric
                             try:
                                 va_f = float(va)
                                 vb_f = float(vb)
@@ -1652,7 +1608,6 @@ with tab0:
 
                         st.markdown("&nbsp;", unsafe_allow_html=True)
 
-                        # ── Radar chart comparison ─────────────────────────
                         RADAR_METRICS = [
                             ("Std X", "std_x"),
                             ("Std Y", "std_y"),
@@ -1665,7 +1620,6 @@ with tab0:
                             ("Jerk Std", "jerk_std"),
                         ]
 
-                        # Normalise to [0-1] across patient history
                         norm_bounds = {}
                         for _, key in RADAR_METRICS:
                             vals = []
@@ -1698,12 +1652,10 @@ with tab0:
                         r_a = [_norm(s_a, m[1]) for m in RADAR_METRICS]
                         r_b = [_norm(s_b, m[1]) for m in RADAR_METRICS]
 
-                        # Close the polygon
                         theta_closed = theta_labels + [theta_labels[0]]
                         r_a_closed   = r_a + [r_a[0]]
                         r_b_closed   = r_b + [r_b[0]]
 
-                        # Hover: show actual values
                         def _actual(session, key):
                             v = session.get(key)
                             try:
@@ -1785,7 +1737,6 @@ with tab0:
                             "Larger area = more extreme values. "
                             "Hover for actual values."
                         )
-# ── TAB 1: Upload gait file ─────────────────────────────────────────────────
 with tab1:
     uploaded_file = st.file_uploader("Upload gait .txt file", type=["txt"])
     if uploaded_file:
@@ -1821,7 +1772,6 @@ with tab1:
             save_patient_session(patient_info, results, "Upload gait file")
 
 
-# ── TAB 2: Live sensor collection ───────────────────────────────────────────
 with tab2:
     if "live_ser_left" not in st.session_state:
         st.session_state.live_ser_left = None
@@ -1832,7 +1782,6 @@ with tab2:
     if "live_bound_right" not in st.session_state:
         st.session_state.live_bound_right = None
 
-    # ── Collection Duration Picker ──────────────────────────────────────────
     st.markdown("""
         <style>
         .duration-box {
@@ -1936,7 +1885,6 @@ with tab2:
         )
 
     st.markdown('</div>', unsafe_allow_html=True)
-    # ── End Duration Picker ─────────────────────────────────────────────────
 
     LIVE_UI_NONE = "No UI updates during capture"
     LIVE_UI_PERIODIC = "Update UI on an interval"
@@ -2155,12 +2103,9 @@ with tab2:
         raw_df.columns = col_names
         ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
 
-        # ── Apply low-pass filter before all post-collection processing ──────
         with st.spinner("Filtering sensor data…"):
             filtered_df = filter_raw_df(raw_df)
-        # ─────────────────────────────────────────────────────────────────────
 
-        # ── Download: merged gait (.txt) + per-foot native-rate CSVs ───────────
         st.markdown("**Downloads**")
         dl_col1, dl_col2, dl_col3, dl_col4 = st.columns(4)
         with dl_col1:
@@ -2205,9 +2150,8 @@ with tab2:
             "Left/right CSV: `timestamp_unix` + `s0`–`s7` forces (N), native timing from each serial stream; "
             "merged .txt is 100 Hz for the ML pipeline."
         )
-        # ─────────────────────────────────────────────────────────────────────
 
-        raw_df = filtered_df  # all downstream processing uses the filtered data
+        raw_df = filtered_df
 
         with st.spinner("Processing gait data…"):
             csv_string = raw_df.to_csv(sep="\t", index=False, header=False)
@@ -2253,7 +2197,6 @@ with tab2:
             save_patient_session(patient_info, results, "Live sensor collection")
 
 
-# ── TAB 3: Patient Tracking ─────────────────────────────────────────────────
 with tab3:
     st.markdown('<p class="section-header">Track Patient Longitudinal Data</p>', unsafe_allow_html=True)
     patient_name = st.text_input("Patient Name (Tab2)", placeholder="Doe, John")
