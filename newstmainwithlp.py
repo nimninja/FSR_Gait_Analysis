@@ -21,7 +21,7 @@ import datetime
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
-# --- ACQUISITION MODES ---
+#ACQUISITION MODES
 ACQ_HIGH = "High power: continuous 100Hz stream"
 ACQ_LOW  = "Low power: 1min @100Hz sample + 50s Bluetooth burst"
 
