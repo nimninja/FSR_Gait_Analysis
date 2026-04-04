@@ -540,7 +540,7 @@ def collect_live_gait_data(
 
         t_csv = len(data) * merge_dt
         
-        # Cap frequency to desired output
+    
         if last_sample_time is not None and (t_perf - last_sample_time) < merge_dt:
             continue
         last_sample_time = t_perf
@@ -643,7 +643,7 @@ def run_pd_inference(df, dt=0.01):
     feats_df = pd.DataFrame([feats])
     st.write(ds)
 
-    # ── Load multistage Extra Trees models ───────────────────────────────────
+    #LOAD ML MODELS
     binary_clf   = joblib.load(_find_model("exp/ETFINJbinary_pdsdf_model.pkl", "ETFINJbinary_pdsdf_model.pkl"))
     severity_clf = joblib.load(_find_model("exp/ETFINseveritysdf_pd_model.pkl", "ETFINseveritysdf_pd_model.pkl"))
     scaler_bin   = joblib.load(_find_model("exp/ETFINscaler_bisdfnary.pkl", "ETFINscaler_bisdfnary.pkl"))
@@ -653,12 +653,12 @@ def run_pd_inference(df, dt=0.01):
     binary_features   = ['mean_y', 'double_support_pct', 'std_y', 'rms_y', 'range_y', 'range_x', 'rms_x', 'std_x', 'path_length', 'jerk_std']
     severity_features = ['max_velocity', 'jerk_std', 'path_length', 'std_velocity', 'std_x', 'rms_x', 'mean_y', 'mean_velocity', 'mean_x', 'jerk_mean', 'rms_y', 'double_support_pct', 'std_y', 'range_x', 'range_y']
 
-    # ── Stage 1: Binary PD vs Control ────────────────────────────────────────
+    #STAGE 1 PD VS CONTROL
     Xb      = scaler_bin.transform(feats_df[binary_features])
     pd_prob = binary_clf.predict_proba(Xb)[0, 1]
     label   = "PD" if pd_prob >= 0.5 else "Control"
 
-    # ── Stage 2: Severity (only when PD) ─────────────────────────────────────
+    #STAGE 2 SEVERITY
     severity = None
     if label == "PD":
         Xs       = scaler_sev.transform(feats_df[severity_features])
@@ -2335,7 +2335,7 @@ with tab4:
 
     if start_pwr or st.session_state.get("auto_loop_pwr", False):
         if start_pwr:
-             st.session_state.auto_loop_pwr = False # Reset if manually clicked
+             st.session_state.auto_loop_pwr = False 
         duration_effective = 30
         is_low_power = (acq_mode == ACQ_LOW)
 
@@ -2414,7 +2414,7 @@ with tab4:
                 st.error(f"Cannot open serial ports: {e}.")
                 st.stop()
 
-        # Send mode command to both ESP32s robustly
+      
         try:
             if acq_mode == ACQ_LOW:
                 for _ in range(2):
