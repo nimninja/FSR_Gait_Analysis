@@ -372,26 +372,6 @@ def _parse_sensor_line(line):
         return seq, np.clip(sensors, 0, ADC_MAX)        # LP mode: seq + 8 values
     return None, None
 
-#MULTITHREADING PER ESP32
-class _SerialBag:
-    def __init__(self):
-        self._lock = threading.Lock()
-        self._ports = []
-
-    def add(self, ser):
-        with self._lock:
-            self._ports.append(ser)
-
-    def close_all(self):
-        with self._lock:
-            for s in self._ports:
-                try:
-                    if s.is_open:
-                        s.close()
-                except Exception:
-                    pass
-
-
 def _buffer_to_time_series(buf):
     """List of (t, vec8) -> (t_arr (n,), V (n,8)) with duplicate times averaged."""
     if not buf:
@@ -447,99 +427,20 @@ def _merge_lr_buffers_to_dataframe(left_buf, right_buf, wall_t0, dt=SAMPLE_INTER
     return pd.DataFrame(rows)
 
 
-def _live_foot_worker(
-    ser,
-    sort_order,
-    stop_event,
-    buffer,
-    buf_lock,
-    state_lock,
-    last_sample,
-    label,
-    serial_bag,
-):
-    if serial_bag is not None:
-        serial_bag.add(ser)
-    burst_base = None
-    last_seq   = None
-
-    while not stop_event.is_set():
-        if not getattr(ser, "is_open", False):
-            try:
-                ser.open()
-                with state_lock:
-                    last_sample[label + "_status"] = "Connected! BT Active."
-            except Exception:
-                time.sleep(1.0)
-                continue
-
-        try:
-            if getattr(ser, "in_waiting", 0) == 0:
-                time.sleep(0.01)
-                continue
-            raw = ser.readline()
-        except Exception:
-            try: ser.close()
-            except: pass
-            with state_lock:
-                last_sample[label + "_status"] = "Disconnected (Waiting...)"
-            time.sleep(1.0)
-            continue
-
-        if stop_event.is_set():
-            break
-        line = raw.decode("utf-8", errors="replace").strip()
-        if not line:
-            continue
-            
-        if line.startswith("STATUS:"):
-            msg = line.replace("STATUS:", "")
-            with state_lock:
-                last_sample[label + "_status"] = msg
-            if msg == "RECORDING_START":
-                with state_lock:
-                    last_sample[label + "_status"] = "Recording 50s locally (BT Idle)..."
-            elif msg == "RADIO_OFF_UNTIL_WALK":
-                # ESP32 is explicitly tearing down radio to save maximum power.
-                try: ser.close()
-                except: pass
-                with state_lock:
-                    last_sample[label + "_status"] = "Asleep (Waiting for walk trigger)"
-                # Sleep a bit to prevent Windows zombie connection on immediate reopen
-                time.sleep(2.0)
-            continue
-        if line == "---END---":
-            with state_lock:
-                last_sample[label + "_end"] = True
-            continue
-
-        seq, vl = _parse_sensor_line(line)
-        if vl is None:
-            continue
-        fl = [resistance_to_force(analog_to_resistance(int(v))) for v in vl]
-        fl = [fl[i] for i in sort_order]
-        fl_arr = np.array(fl, dtype=np.float64)
-
-        t_wall = time.time()
-
-        # LP mode: reconstruct 100Hz sample time from seq
-        if seq is not None:
-            if last_seq is None or seq < last_seq or seq == 0:
-                burst_base = t_wall - (seq * SAMPLE_INTERVAL)
-            if burst_base is not None:
-                t = burst_base + seq * SAMPLE_INTERVAL
-            else:
-                t = t_wall
-            last_seq = seq
-        else:
-            t = t_wall
-            last_seq   = None
-            burst_base = None
-
-        with buf_lock:
-            buffer.append((t, fl_arr.copy()))
-        with state_lock:
-            last_sample[label] = (t, tuple(fl))
+def _read_latest_line(ser):
+    latest = b""
+    try:
+        while getattr(ser, "in_waiting", 0) > 0:
+            pkt = ser.readline()
+            if not pkt:
+                break
+            latest = pkt
+        if latest:
+            return latest.decode("utf-8", errors="replace").strip()
+        pkt = ser.readline()
+        return pkt.decode("utf-8", errors="replace").strip() if pkt else ""
+    except Exception:
+        return ""
 
 
 def collect_live_gait_data(
@@ -557,9 +458,9 @@ def collect_live_gait_data(
     hide_all_live_ui=False,
     is_low_power=False,
 ):
-    
     merge_dt = SAMPLE_INTERVAL if sample_interval is None else float(sample_interval)
     own_ports = False
+    
     if ser_left is None or ser_right is None or not getattr(ser_left, "is_open", True) or not getattr(ser_right, "is_open", True):
         ser_left = serial.Serial(SERIAL_PORT_LEFT, BAUD_RATE, timeout=SERIAL_TIMEOUT)
         time.sleep(SERIAL_OPEN_STAGGER_SEC)
@@ -567,165 +468,127 @@ def collect_live_gait_data(
         own_ports = True
         time.sleep(1.0)
 
-    ser_left.reset_input_buffer()
-    ser_right.reset_input_buffer()
+    try:
+        ser_left.reset_input_buffer()
+        ser_right.reset_input_buffer()
+    except Exception:
+        pass
+
     wall_t0 = time.time()
     start = time.perf_counter()
     t0 = start
 
-    left_buf, right_buf = [], []
-    buf_lock = threading.Lock()
-    state_lock = threading.Lock()
-    last_sample = {"L": None, "R": None}
-    stop_event = threading.Event()
-    bag = _SerialBag() if own_ports else None
-
-    t_left = threading.Thread(
-        target=_live_foot_worker,
-        args=(
-            ser_left,
-            SORT_ORDER_LEFT,
-            stop_event,
-            left_buf,
-            buf_lock,
-            state_lock,
-            last_sample,
-            "L",
-            bag,
-        ),
-        daemon=True,
-    )
-    t_right = threading.Thread(
-        target=_live_foot_worker,
-        args=(
-            ser_right,
-            SORT_ORDER_RIGHT,
-            stop_event,
-            right_buf,
-            buf_lock,
-            state_lock,
-            last_sample,
-            "R",
-            bag,
-        ),
-        daemon=True,
-    )
-    t_left.start()
-    t_right.start()
-
+    data = []
     cop_x, cop_y, velocities = [], [], [0]
-    prev_cop_wall_t = None
-    last_ui_refresh = 0.0
-    ui_dt = max(float(ui_update_interval), 0.05)
+    
+    last_sample_time = None
+    last_force_update = 0.0
+    last_cop_update = 0.0
+    last_table_update = 0.0
+
     last_laser_left = None
     last_laser_right = None
 
+    left_buf = []
+    right_buf = []
+    
     first_end_time = None
-    try:
-        while True:
-            t = time.perf_counter() - t0
-            t_wall = time.time() - wall_t0
+    L_end = False
+    R_end = False
 
-            if not is_low_power and t >= duration:
+    ui_dt = max(float(ui_update_interval), 0.05)
+
+    while time.perf_counter() - start < duration:
+        t_wall = time.time() - wall_t0
+        t_perf = time.perf_counter() - t0
+
+        if is_low_power:
+            if L_end and R_end:
                 break
-
-            with state_lock:
-                Ls = last_sample.get("L")
-                Rs = last_sample.get("R")
-                L_stat = last_sample.get("L_status", "Waiting...")
-                R_stat = last_sample.get("R_status", "Waiting...")
-                L_end = last_sample.get("L_end", False)
-                R_end = last_sample.get("R_end", False)
-
-            if is_low_power:
-                if L_end and R_end:
+            if L_end or R_end:
+                if first_end_time is None:
+                    first_end_time = t_wall
+                elif t_wall - first_end_time > 15.0:
                     break
-                    
-                # To handle single-foot testing (e.g. at desk): 
-                # If one foot finished but the other didn't, give it only 15s more.
-                if L_end or R_end:
-                    if first_end_time is None:
-                        first_end_time = t_wall
-                    elif t_wall - first_end_time > 15.0:
-                        break  # Fallback: force exit to process whatever we have
-                        break  # Fallback: force exit to process whatever we have
 
-                if t >= 300: # 5 min safety timeout
-                    break
-                if live_time is not None:
-                    # Render statuses from ESP32s
-                    live_time.markdown(f"### Low Power Mode Data Collection\n"
-                                       f"**Left Foot:** {L_stat}  \n\n"
-                                       f"**Right Foot:** {R_stat}")
-                time.sleep(0.1)
-                continue
+        line_left = _read_latest_line(ser_left)
+        line_right = _read_latest_line(ser_right)
 
-            fl = fr = None
-            sum_left = sum_right = 0.0
-            if Ls is not None and Rs is not None:
-                fl = np.asarray(Ls[1], dtype=float)
-                fr = np.asarray(Rs[1], dtype=float)
-                sum_left, sum_right = float(fl.sum()), float(fr.sum())
+        if line_left.startswith("STATUS:") or line_right.startswith("STATUS:"):
+            if live_time is not None:
+                live_time.markdown(f"### Low Power Mode Status\n"
+                                   f"**Left:** {line_left}  \n**Right:** {line_right}")
+            continue
+            
+        if line_left == "---END---": L_end = True
+        if line_right == "---END---": R_end = True
 
-                desired_right = b"R1\n" if sum_right > FORCE_LASER_THRESHOLD else b"R0\n"
-                desired_left = b"L1\n" if sum_left > FORCE_LASER_THRESHOLD else b"L0\n"
-                if desired_right != last_laser_right:
-                    try:
-                        ser_right.write(desired_right)
-                    except Exception:
-                        pass
-                    last_laser_right = desired_right
-                if desired_left != last_laser_left:
-                    try:
-                        ser_left.write(desired_left)
-                    except Exception:
-                        pass
-                    last_laser_left = desired_left
+        if not line_left or not line_right:
+            continue
 
-                total_force = sum_left + sum_right
-                if total_force > 0:
-                    cop_x_val = sum(fl[i] * l[i][0] for i in range(8)) + sum(fr[i] * r[i][0] for i in range(8))
-                    cop_y_val = sum(fl[i] * l[i][1] for i in range(8)) + sum(fr[i] * r[i][1] for i in range(8))
-                    cop_x_val /= total_force
-                    cop_y_val /= total_force
-                    cop_x.append(cop_x_val)
-                    cop_y.append(cop_y_val)
-                    if len(cop_x) > 1 and prev_cop_wall_t is not None:
-                        dtw = t_wall - prev_cop_wall_t
-                        dx, dy = cop_x[-1] - cop_x[-2], cop_y[-1] - cop_y[-2]
-                        velocities.append(
-                            np.sqrt(dx**2 + dy**2) / dtw if dtw > 1e-9 else 0.0
-                        )
-                    else:
-                        velocities.append(0.0)
-                    prev_cop_wall_t = t_wall
+        seq_l, vl = _parse_sensor_line(line_left)
+        seq_r, vr = _parse_sensor_line(line_right)
 
-            if hide_all_live_ui:
-                time.sleep(min(0.05, max(0.0, duration - (time.perf_counter() - start))))
-                continue
+        if vl is None or vr is None:
+            continue
 
-            if t - last_ui_refresh < ui_dt:
-                time.sleep(min(0.05, max(0.0, duration - (time.perf_counter() - start))))
-                continue
+        fl = [resistance_to_force(analog_to_resistance(int(v))) for v in vl]
+        fr = [resistance_to_force(analog_to_resistance(int(v))) for v in vr]
+        
+        fl = [fl[i] for i in SORT_ORDER_LEFT]
+        fr = [fr[i] for i in SORT_ORDER_RIGHT]
 
-            last_ui_refresh = t
-            progress = min(1.0, (time.perf_counter() - start) / duration)
-            time_md = f"### ⏱ **{t_wall:.3f}s** wall · {duration}s target"
+        t_csv = len(data) * merge_dt
+        
+        # Cap frequency to desired output
+        if last_sample_time is not None and (t_perf - last_sample_time) < merge_dt:
+            continue
+        last_sample_time = t_perf
 
-            if fl is None or fr is None:
-                if live_progress is not None:
-                    live_progress.progress(progress)
-                if live_time is not None:
-                    live_time.markdown(time_md + "\n\n*Waiting for both feet…*")
-                time.sleep(min(0.05, max(0.0, duration - (time.perf_counter() - start))))
-                continue
+        sum_left, sum_right = float(sum(fl)), float(sum(fr))
 
-            t_csv = t_wall
+        desired_right = b"R1\n" if sum_right > FORCE_LASER_THRESHOLD else b"R0\n"
+        desired_left = b"L1\n" if sum_left > FORCE_LASER_THRESHOLD else b"L0\n"
+
+        if desired_right != last_laser_right:
+            try: ser_right.write(desired_right)
+            except Exception: pass
+            last_laser_right = desired_right
+
+        if desired_left != last_laser_left:
+            try: ser_left.write(desired_left)
+            except Exception: pass
+            last_laser_left = desired_left
+
+        total_force = sum_left + sum_right
+        if total_force > 0:
+            cop_x_val = sum(fl[i] * l[i][0] for i in range(8)) + sum(fr[i] * r[i][0] for i in range(8))
+            cop_y_val = sum(fl[i] * l[i][1] for i in range(8)) + sum(fr[i] * r[i][1] for i in range(8))
+            cop_x_val /= total_force
+            cop_y_val /= total_force
+            cop_x.append(cop_x_val)
+            cop_y.append(cop_y_val)
+            if len(cop_x) > 1:
+                dx, dy = cop_x[-1] - cop_x[-2], cop_y[-1] - cop_y[-2]
+                velocities.append(np.sqrt(dx**2 + dy**2) / merge_dt)
+            else:
+                velocities.append(0.0)
+
+        data.append([t_csv] + fl + fr + [sum_left, sum_right])
+        t_w = time.time()
+        left_buf.append((t_w, fl))
+        right_buf.append((t_w, fr))
+
+        if hide_all_live_ui:
+            continue
+
+        if t_perf - last_table_update >= ui_dt:
+            progress = min(1.0, t_perf / duration)
             if live_progress is not None:
                 live_progress.progress(progress)
             if live_time is not None:
-                live_time.markdown(time_md)
-
+                live_time.markdown(f"### ⏱ **{t_perf:.1f}s** / {duration}s")
+            
             if live_chart is not None:
                 new_entry = pd.DataFrame(
                     {"Time": [t_csv], "Sum Left": [sum_left], "Sum Right": [sum_right]}
@@ -733,55 +596,32 @@ def collect_live_gait_data(
                 live_chart.add_rows(new_entry)
 
             if live_left is not None and live_right is not None:
-                left_data = [[f"L{i+1}", f"{fl[i]:.1f}"] for i in range(8)]
-                left_data.append(["**Sum Left**", f"**{sum_left:.1f}**"])
-                live_left.dataframe(
-                    pd.DataFrame(left_data, columns=["Sensor", "Force (N)"]),
-                    use_container_width=True,
-                    hide_index=True,
-                )
-                right_data = [[f"R{i+1}", f"{fr[i]:.1f}"] for i in range(8)]
-                right_data.append(["**Sum Right**", f"**{sum_right:.1f}**"])
-                live_right.dataframe(
-                    pd.DataFrame(right_data, columns=["Sensor", "Force (N)"]),
-                    use_container_width=True,
-                    hide_index=True,
-                )
+                left_cols = [[f"L{i+1}", f"{fl[i]:.1f}"] for i in range(8)]
+                left_cols.append(["**Sum Left**", f"**{sum_left:.1f}**"])
+                live_left.dataframe(pd.DataFrame(left_cols, columns=["Sensor", "Force (N)"]),
+                                    use_container_width=True, hide_index=True)
+                
+                right_cols = [[f"R{i+1}", f"{fr[i]:.1f}"] for i in range(8)]
+                right_cols.append(["**Sum Right**", f"**{sum_right:.1f}**"])
+                live_right.dataframe(pd.DataFrame(right_cols, columns=["Sensor", "Force (N)"]),
+                                     use_container_width=True, hide_index=True)
+            last_table_update = t_perf
 
-            time.sleep(min(0.05, max(0.0, duration - (time.perf_counter() - start))))
-    finally:
-        stop_event.set()
-        if bag is not None:
-            bag.close_all()
-        t_left.join(timeout=5.0)
-        t_right.join(timeout=5.0)
+    try: ser_right.write(b"R0\n")
+    except Exception: pass
+    try: ser_left.write(b"L0\n")
+    except Exception: pass
 
-    try:
-        ser_right.write(b"R0\n")
-    except Exception:
-        pass
-    try:
-        ser_left.write(b"L0\n")
-    except Exception:
-        pass
-
-    try:
-        raw_df = _merge_lr_buffers_to_dataframe(left_buf, right_buf, wall_t0, dt=merge_dt)
-    except ValueError:
-        raw_df = pd.DataFrame()
+    raw_df = pd.DataFrame(data)
 
     left_csv_bytes = _foot_buffer_to_csv_bytes(left_buf)
     right_csv_bytes = _foot_buffer_to_csv_bytes(right_buf)
 
     if own_ports:
-        try:
-            ser_left.close()
-        except Exception:
-            pass
-        try:
-            ser_right.close()
-        except Exception:
-            pass
+        try: ser_left.close()
+        except: pass
+        try: ser_right.close()
+        except: pass
 
     return raw_df, cop_x, cop_y, velocities, left_csv_bytes, right_csv_bytes
 
