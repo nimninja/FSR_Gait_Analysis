@@ -144,17 +144,17 @@ st.markdown('<p class="subtitle">AI-Powered Gait Analysis & Parkinson\'s Detecti
 V_IN = 3.3
 R_FIXED = 10000.0
 BAUD_RATE = 115200
-SERIAL_TIMEOUT = 2.5
+SERIAL_TIMEOUT = 1
 LIVE_SAMPLE_RATE_HZ = 100
 SAMPLE_INTERVAL = 1.0 / LIVE_SAMPLE_RATE_HZ
 SERIAL_PORT_LEFT = "/dev/tty.GaitSenseESP3214"
 SERIAL_PORT_RIGHT = "/dev/tty.GaitSenseESP3215"
-SERIAL_OPEN_STAGGER_SEC = 1.0  
+SERIAL_OPEN_STAGGER_SEC = 1
 NUM_SENSORS = 8
 ADC_MAX = 4095
 SORT_ORDER_LEFT = [5,4,6,3,7,2,0,1]
 SORT_ORDER_RIGHT = [5,6,4,7,3,0,2,1]
-LIVE_UI_UPDATE_INTERVAL_DEFAULT = 1.0
+LIVE_UI_UPDATE_INTERVAL_DEFAULT = 0.25
 FORCE_LASER_THRESHOLD = 150.0
 
 
@@ -464,7 +464,7 @@ def _live_foot_worker(
     last_seq   = None
 
     while not stop_event.is_set():
-        if not ser.is_open:
+        if not getattr(ser, "is_open", False):
             try:
                 ser.open()
                 with state_lock:
@@ -474,8 +474,11 @@ def _live_foot_worker(
                 continue
 
         try:
+            if getattr(ser, "in_waiting", 0) == 0:
+                time.sleep(0.01)
+                continue
             raw = ser.readline()
-        except serial.SerialException:
+        except Exception:
             try: ser.close()
             except: pass
             with state_lock:
