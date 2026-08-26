@@ -8,6 +8,7 @@ This repository includes:
 - Live Bluetooth/serial collection for both insoles
 - High-power and low-power acquisition workflows
 - COP/gait-cycle analytics and visualization
+- 3D digital twin replay of each walk (foot-to-ankle, FSR-driven)
 - Patient session history, trends, and PDF daily reports
 
 ---
@@ -50,6 +51,7 @@ It includes:
 ## Repository Highlights
 
 - `newstmainwithlp.py` - Main Streamlit app with low-power mode support
+- `digital_twin.py` - FSR-driven foot/ankle digital twin (reconstruction + 3D viewer)
 - `newstmain.py` - Similar Streamlit app without LP-specific handling
 - `esp32_code.c` - ESP32 firmware logic for continuous + low-power state machine
 - `copscratch.py` - COP and feature extraction utilities
@@ -126,6 +128,7 @@ Open the local URL shown by Streamlit (usually `http://localhost:8501`).
   - COP trajectories (per foot)
   - COP velocity
   - Average force vs gait cycle
+  - Digital Twin Replay (3D foot-to-ankle recreation of the walk)
 
 ### 3) Live Continuous Collection
 - Connect left and right serial ports.
@@ -184,6 +187,32 @@ From `esp32_code.c`:
   - terminal sentinel: `---END---`
 
 The Streamlit app parses both continuous (`8 values`) and LP burst (`seq + 8 values`) formats.
+
+---
+
+## Digital Twin Replay
+
+Every analyzed walk (uploaded file, live collection, or low-power capture) renders a
+3D digital twin of both feet up to the ankle (`digital_twin.py`), replayed over the
+full walk duration with play/pause, scrubbing, playback speed, and camera presets
+(Follow / Side / Top / Free).
+
+What is measured vs. inferred (FSR-only sensing):
+
+- **Measured**: stance/swing timing, cadence, per-sensor loading (color-coded discs),
+  per-foot COP (weighted-mean of the 8 sensor coordinates) with ground trail, and
+  relative vertical GRF (arrow at the COP).
+- **Inferred from pressure distribution**: sagittal foot pitch via the heel-rocker /
+  foot-flat / forefoot-rocker model (heel-dominant load = toe-up landing,
+  forefoot-dominant load = heel rise), and inversion/eversion from the
+  medial-lateral load imbalance.
+- **Assumed**: swing-phase trajectory (minimum-jerk interpolation between toe-off and
+  the next heel strike) and stride length (default 1.20 m), since plantar FSRs cannot
+  observe the foot in the air. Assumed quantities are labeled in the UI.
+
+The viewer is a self-contained Three.js component (loaded from CDN, so an internet
+connection is needed the first time) and plays back the entire walk client-side at
+50 Hz, so a full 2-minute walk replays smoothly.
 
 ---
 

@@ -17,6 +17,7 @@ from scipy.interpolate import interp1d
 from scipy.signal import butter, sosfiltfilt
 from MONGODBGET import get_database
 from copscratch import calculate_COP, COP_features_foot, double_support #copscratch file with COP and double support functions, saved in dir
+from digital_twin import render_digital_twin_section #FSR-driven 3D foot/ankle digital twin replay
 import datetime
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -1705,6 +1706,8 @@ with tab1:
         else:
             st.info("Not enough gait cycles detected to plot force vs cycle phase.")
         st.markdown("---")
+        render_digital_twin_section(df, key_prefix="tab1_twin")
+        st.markdown("---")
         render_results_section(results)
         st.markdown("---")
         submitted, patient_info = render_patient_form("patient_form_file")
@@ -2126,6 +2129,9 @@ with tab2:
         else:
             st.info("Not enough gait cycles detected to plot force vs cycle phase.")
 
+        st.markdown("---")
+        render_digital_twin_section(df_cop, key_prefix="tab2_twin")
+
         with st.spinner("Running ML inference..."):
             results = run_pd_inference(df_cop)
 
@@ -2525,6 +2531,9 @@ with tab4:
             st.plotly_chart(gait_fig, use_container_width=True, key="pwr_gait_cycle_force")
         else:
             st.info("Not enough gait cycles detected to plot force vs cycle phase.")
+
+        st.markdown("---")
+        render_digital_twin_section(df_cop, key_prefix="pwr_twin")
 
         with st.spinner("Running ML inference…"):
             results = run_pd_inference(df_cop)
