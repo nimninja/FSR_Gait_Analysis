@@ -1,18 +1,13 @@
 """
 digital_twin.py - FSR-driven foot/ankle digital twin for GaitSense.
 
-Reconstructs a 3D replay of a recorded walk using only the 16 FSR channels
-(8 per foot), then renders it as an interactive Three.js scene in Streamlit.
-The twin covers the foot up to the ankle only.
+Physics-aware reconstruction from 16 FSR channels (8 per foot): calibrated GRF,
+CoP kinematics, plantar load transfer, gait-phase detection, and ankle-foot
+kinematics constrained by rocker mechanics — rendered as an interactive replay.
 
-Measured (FSR) vs inferred:
-  * Measured: stance/swing timing, cadence, per-sensor loading, COP, GRF,
-    asymmetry / step-time variability (Hausdorff gaitpdb style).
-  * Inferred: sagittal pitch & roll from pressure distribution; swing path
-    via min-jerk fill; stride length assumed unless overridden.
-
-PhysioNet gaitpdb (Hausdorff) uses the same 8-sensor-per-foot @ 100 Hz
-~2-minute format — useful for offline twin validation.
+Measured (FSR): stance/swing, GRF (N, %BW), loading rate, CoP path & speed,
+zone pressures, foot-strike pattern, asymmetry.
+Inferred: swing trajectory (min-jerk), stride length (assumed), whole-body COM.
 """
 
 from __future__ import annotations
@@ -24,6 +19,15 @@ import math
 
 import numpy as np
 from scipy.signal import savgol_filter
+
+from twin_biomechanics import (
+    DEFAULT_BODY_MASS_KG,
+    PHASE_LABELS as _PHASE_LABELS,
+    ZONE_NAMES as _ZONE_NAMES,
+    build_foot_physics,
+    calibrate_fsr_to_newtons,
+    summarize_session_physics,
+)
 
 # --------------------------------------------------------------------------
 # Geometry / shoe sizing
@@ -203,89 +207,68 @@ def _asym_pct(a, b):
 # Per-foot pose
 # --------------------------------------------------------------------------
 
-def _foot_pose(forces, fps, local_mm, orient, is_left, foot_len_mm):
-    n = forces.shape[0]
-    half = foot_len_mm / 2.0
-    xs = local_mm[:, 0]
-    ys_eff = orient * local_mm[:, 1]
+def _fill_swing_pitch(pitch, intervals, fps):
+    """Interpolate pitch across swing phases (min-jerk blend between stances)."""
+    n = len(pitch)
+    if not intervals:
+        return pitch
+    out = pitch.copy()
+    first_s, _ = intervals[0]
+    out[:first_s] = out[first_s]
+    for k in range(len(intervals) - 1):
+        _, e = intervals[k]
+        s_next, _ = intervals[k + 1]
+        gap = s_next - e
+        if gap <= 0:
+            continue
+        u = (np.arange(gap) + 0.5) / gap
+        th_a, th_b = out[e - 1], out[s_next]
+        h = _smoothstep(u)
+        out[e:s_next] = (
+            th_a + (th_b - th_a) * h
+            + SWING_CLEARANCE_BUMP_DEG * np.sin(np.pi * u) ** 2
+        )
+    _, last_e = intervals[-1]
+    if last_e < n:
+        out[last_e:] = out[last_e - 1]
+    w = _odd_window(0.18, fps, n)
+    if w >= 5:
+        out = savgol_filter(out, w, 2)
+    return np.clip(out, -35.0, 20.0)
 
-    f_tot = forces.sum(axis=1)
-    stance, iv = _detect_stance(f_tot, fps)
 
-    w_safe = np.where(f_tot > 1e-6, f_tot, np.nan)
-    copx = forces @ xs / w_safe
-    copy = forces @ ys_eff / w_safe
-
-    rear_mask = ys_eff <= -0.4 * half
-    f_rear_frac = forces[:, rear_mask].sum(axis=1) / w_safe
-    s_norm = np.clip((copy + half) / foot_len_mm, 0.0, 1.0)
-
-    pitch = np.zeros(n)
-    valid = stance & np.isfinite(s_norm)
-    heel_rocker = valid & (s_norm < S_FLAT)
-    pitch[heel_rocker] = PITCH_HEEL_STRIKE_DEG * (1.0 - s_norm[heel_rocker] / S_FLAT)
-    fore_rocker = valid & (s_norm > S_META)
-    prog = (s_norm[fore_rocker] - S_META) / (1.0 - S_META)
-    heel_unloaded = np.clip(1.0 - f_rear_frac[fore_rocker] / 0.15, 0.0, 1.0)
-    pitch[fore_rocker] = -PITCH_TOE_OFF_DEG * prog ** 1.15 * heel_unloaded
-
-    ever = np.zeros(n)
-    f_med = forces[:, _MED_IDX].sum(axis=1)
-    f_lat = forces[:, _LAT_IDX].sum(axis=1)
-    with np.errstate(invalid="ignore"):
-        imb = np.where(f_tot > 1e-6, (f_med - f_lat) / np.maximum(f_tot, 1e-6), 0.0)
-    ever[stance] = ROLL_MAX_DEG * np.clip(1.5 * imb[stance], -1.0, 1.0)
-
+def _compute_swing_lift(n, intervals, fps, foot_len_mm):
+    """Swing-foot clearance from min-jerk height profile between stances."""
     lift = np.zeros(n)
     swing_lift = SWING_LIFT_FRAC * foot_len_mm
-    if iv:
-        first_s, _ = iv[0]
-        pitch[:first_s] = pitch[first_s]
-        for k in range(len(iv) - 1):
-            _, e = iv[k]
-            s_next, _ = iv[k + 1]
-            gap = s_next - e
-            if gap <= 0:
-                continue
-            u = (np.arange(gap) + 0.5) / gap
-            th_a, th_b = pitch[e - 1], pitch[s_next]
-            h = _smoothstep(u)
-            pitch[e:s_next] = (
-                th_a + (th_b - th_a) * h
-                + SWING_CLEARANCE_BUMP_DEG * np.sin(np.pi * u) ** 2
-            )
-            lift[e:s_next] = swing_lift * np.sin(np.pi * u) ** 1.2
-        _, last_e = iv[-1]
-        if last_e < n:
-            pitch[last_e:] = pitch[last_e - 1]
+    for k in range(len(intervals) - 1):
+        _, e = intervals[k]
+        s_next, _ = intervals[k + 1]
+        gap = s_next - e
+        if gap <= 0:
+            continue
+        u = (np.arange(gap) + 0.5) / gap
+        lift[e:s_next] = swing_lift * np.sin(np.pi * u) ** 1.2
+    return lift
 
-    w_pitch = _odd_window(0.18, fps, n)
-    if w_pitch >= 5:
-        pitch = savgol_filter(pitch, w_pitch, 2)
-    w_roll = _odd_window(0.30, fps, n)
-    if w_roll >= 5:
-        ever = savgol_filter(ever, w_roll, 2)
-    pitch = np.clip(pitch, -35.0, 20.0)
-    ever = np.clip(ever, -ROLL_MAX_DEG, ROLL_MAX_DEG)
 
-    roll_world = ever * (-1.0 if is_left else 1.0)
-
-    w_meta = 1.0 / (1.0 + np.exp(pitch / 2.0))
-    y_piv = (PIVOT_HEEL_FRAC + (PIVOT_META_FRAC - PIVOT_HEEL_FRAC) * w_meta) * foot_len_mm
-    pvz = -y_piv
-
+def _assemble_foot_state(physics, stance, intervals, sensor_mm, fps, foot_len_mm):
+    """Merge biomechanical state with swing-gap kinematic fill."""
+    pitch = _fill_swing_pitch(physics["pitch"], intervals, fps)
+    lift = _compute_swing_lift(len(stance), intervals, fps, foot_len_mm)
     return {
-        "n": n,
+        "n": len(stance),
         "stance": stance,
-        "intervals": iv,
+        "intervals": intervals,
         "pitch": pitch,
-        "roll": roll_world,
+        "roll": physics["roll"],
         "lift": lift,
-        "pvz": pvz,
-        "copx": copx,
-        "copy": copy,
-        "grf": np.clip(f_tot, 0.0, None),
-        "sensors_mm": np.column_stack([xs, ys_eff]),
+        "pvz": physics["pvz"],
+        "copx": physics["copx"],
+        "copy": physics["copy"],
+        "grf": physics["grf_n"],
+        "sensors_mm": sensor_mm,
+        "physics": physics,
     }
 
 
@@ -405,61 +388,7 @@ def _butterfly_samples(pose, max_pts=400):
     )
 
 
-# Sensor index → plantar zone (heel / mid / fore / toe) for zone heatmap labels.
-_ZONE_BY_SENSOR = [0, 1, 1, 1, 1, 2, 2, 3]  # 0=heel 1=mid 2=fore 3=toe
-_ZONE_NAMES = ["HEEL", "MID", "FORE", "TOE"]
-# Gait sub-phase codes: 0=IC 1=LR 2=MS 3=TS 4=PSw 5=Sw
-_PHASE_FROM_S_NORM = (
-    (0.08, 0), (0.22, 1), (0.52, 2), (0.78, 3), (1.01, 4),
-)
-_PHASE_LABELS = ["IC", "LR", "MS", "TS", "PSw", "Sw"]
-
-
-def _phase_code_from_s_norm(s_norm, in_stance):
-    if not in_stance:
-        return 5
-    for thr, code in _PHASE_FROM_S_NORM:
-        if s_norm < thr:
-            return code
-    return 4
-
-
-def _zone_from_s_norm(s_norm):
-    if s_norm < 0.22:
-        return 0
-    if s_norm < 0.55:
-        return 1
-    if s_norm < 0.82:
-        return 2
-    return 3
-
-
-def _compute_foot_extras(pose, forces, fps, foot_len, intervals):
-    """Per-frame gait-cycle %, sub-phase, and plantar zone."""
-    n = pose["n"]
-    stance = pose["stance"]
-    half = foot_len / 2.0
-    copy = pose["copy"]
-    s_norm = np.clip((copy + half) / foot_len, 0.0, 1.0)
-
-    gcyc = np.full(n, np.nan)
-    for k, (s0, _) in enumerate(intervals):
-        s1 = intervals[k + 1][0] if k + 1 < len(intervals) else n
-        span = max(s1 - s0, 1)
-        for i in range(s0, min(s1, n)):
-            gcyc[i] = 100.0 * (i - s0) / span
-
-    gph = np.full(n, 5, dtype=np.int8)
-    zone = np.zeros(n, dtype=np.int8)
-    for i in range(n):
-        if stance[i] and np.isfinite(s_norm[i]):
-            gph[i] = _phase_code_from_s_norm(float(s_norm[i]), True)
-            zone[i] = _zone_from_s_norm(float(s_norm[i]))
-        else:
-            gph[i] = 5
-            zone[i] = 0
-
-    return {"gcyc": np.round(gcyc, 1), "gph": gph, "zone": zone}
+# Sensor index → plantar zone labels come from twin_biomechanics (_ZONE_NAMES).
 
 
 def _detect_step_anomalies(steps, iv_l, iv_r, fps, FL, FR, asymmetry):
@@ -567,6 +496,7 @@ def reconstruct_walk(
     out_fps=DEFAULT_OUT_FPS,
     stride_m=DEFAULT_STRIDE_M,
     shoe_us=DEFAULT_SHOE_US,
+    body_mass_kg=DEFAULT_BODY_MASS_KG,
 ):
     """
     Build the digital-twin state timeline from a gait dataframe whose first
@@ -608,15 +538,30 @@ def reconstruct_walk(
         Fg[:, j] = np.interp(tg, t, F[:, j])
 
     FL, FR = Fg[:, :8], Fg[:, 8:]
+    FL_n, FR_n, fsr_scale = calibrate_fsr_to_newtons(FL, FR, float(body_mass_kg))
 
-    _, iv_l0 = _detect_stance(FL.sum(axis=1), fps)
-    _, iv_r0 = _detect_stance(FR.sum(axis=1), fps)
-    o_l = _detect_orientation(FL, iv_l0, local_l[:, 1])
-    o_r = _detect_orientation(FR, iv_r0, local_r[:, 1])
+    stance_l, iv_l = _detect_stance(FL_n.sum(axis=1), fps)
+    stance_r, iv_r = _detect_stance(FR_n.sum(axis=1), fps)
+    o_l = _detect_orientation(FL_n, iv_l, local_l[:, 1])
+    o_r = _detect_orientation(FR_n, iv_r, local_r[:, 1])
     orient = 1 if (o_l + o_r) >= 0 else -1
 
-    left = _foot_pose(FL, fps, local_l, orient, True, foot_len)
-    right = _foot_pose(FR, fps, local_r, orient, False, foot_len)
+    ys_l = orient * local_l[:, 1]
+    ys_r = orient * local_r[:, 1]
+    sensors_l = np.column_stack([local_l[:, 0], ys_l])
+    sensors_r = np.column_stack([local_r[:, 0], ys_r])
+
+    phys_l = build_foot_physics(
+        FL_n, local_l, orient, stance_l, iv_l, fps, foot_len,
+        float(body_mass_kg), True,
+    )
+    phys_r = build_foot_physics(
+        FR_n, local_r, orient, stance_r, iv_r, fps, foot_len,
+        float(body_mass_kg), False,
+    )
+    left = _assemble_foot_state(phys_l, stance_l, iv_l, sensors_l, fps, foot_len)
+    right = _assemble_foot_state(phys_r, stance_r, iv_r, sensors_r, fps, foot_len)
+    session_phys = summarize_session_physics(phys_l, phys_r, float(body_mass_kg))
 
     step_mm = stride_m * 1000.0 / 2.0
     fwd, n_steps, plant_events = _forward_positions(
@@ -640,10 +585,18 @@ def reconstruct_walk(
     bfx_l, bfy_l = _butterfly_samples(left)
     bfx_r, bfy_r = _butterfly_samples(right)
 
-    left_ex = _compute_foot_extras(left, FL, fps, foot_len, left["intervals"])
-    right_ex = _compute_foot_extras(right, FR, fps, foot_len, right["intervals"])
+    left_ex = {
+        "gcyc": phys_l["gcyc"],
+        "gph": phys_l["gph"],
+        "zone": phys_l["zone"],
+    }
+    right_ex = {
+        "gcyc": phys_r["gcyc"],
+        "gph": phys_r["gph"],
+        "zone": phys_r["zone"],
+    }
     anomalies, steps = _detect_step_anomalies(
-        steps, left["intervals"], right["intervals"], fps, FL, FR, asymmetry
+        steps, left["intervals"], right["intervals"], fps, FL_n, FR_n, asymmetry
     )
     stability = _gait_stability_index(asymmetry, anomalies, len(steps))
 
@@ -654,7 +607,24 @@ def reconstruct_walk(
     grf_all = np.concatenate([left["grf"], right["grf"]])
     grfmax = float(max(np.percentile(grf_all, 98), 1.0))
 
-    def _foot_payload(pose, forces, fwd_arr, extras):
+    def _phys_series(phys):
+        zf = phys["zone_force"]
+        zp = phys["zone_pressure_kpa"]
+        return {
+            "grf_n": np.round(phys["grf_n"], 1).tolist(),
+            "grf_pct_bw": np.round(phys["grf_pct_bw"], 1).tolist(),
+            "grf_rate": np.round(phys["grf_rate"], 0).tolist(),
+            "cop_speed": np.round(phys["cop_speed"], 1).tolist(),
+            "heel_frac": np.round(np.nan_to_num(phys["heel_frac"], 0), 3).tolist(),
+            "fore_frac": np.round(np.nan_to_num(phys["fore_frac"], 0), 3).tolist(),
+            "zone_force": [np.round(zf[:, z], 1).tolist() for z in range(4)],
+            "zone_pressure_kpa": [np.round(zp[:, z], 1).tolist() for z in range(4)],
+            "ankle_moment": np.round(
+                np.nan_to_num(phys["ankle_moment"], nan=0.0), 2
+            ).tolist(),
+        }
+
+    def _foot_payload(pose, forces, fwd_arr, extras, phys):
         stance = pose["stance"]
         cx, cy = pose["copx"], pose["copy"]
         show = stance & np.isfinite(cx) & np.isfinite(cy)
@@ -672,6 +642,7 @@ def reconstruct_walk(
             "gcyc": [round(float(v), 1) if np.isfinite(v) else None for v in gcyc],
             "gph": extras["gph"].tolist(),
             "zone": extras["zone"].tolist(),
+            "physics": _phys_series(phys),
         }
 
     return {
@@ -690,11 +661,16 @@ def reconstruct_walk(
         "phase_labels": _PHASE_LABELS,
         "fmax": round(fmax, 1),
         "grfmax": round(grfmax, 1),
-        "L": _foot_payload(left, FL, fwd["L"], left_ex),
-        "R": _foot_payload(right, FR, fwd["R"], right_ex),
+        "L": _foot_payload(left, FL_n, fwd["L"], left_ex, phys_l),
+        "R": _foot_payload(right, FR_n, fwd["R"], right_ex, phys_r),
         "grf": {
             "L": np.round(left["grf"], 1).tolist(),
             "R": np.round(right["grf"], 1).tolist(),
+        },
+        "physics": {
+            "session": session_phys,
+            "fsr_scale": round(fsr_scale, 4),
+            "strikes": {"L": phys_l["strikes"], "R": phys_r["strikes"]},
         },
         "events": events,
         "steps": steps,
@@ -719,6 +695,11 @@ def reconstruct_walk(
             "warnings": warnings,
             "stability_index": stability["index"],
             "n_anomalies": len(anomalies),
+            "body_mass_kg": float(body_mass_kg),
+            "peak_grf_pct_bw_l": session_phys["peak_grf_pct_bw_l"],
+            "peak_grf_pct_bw_r": session_phys["peak_grf_pct_bw_r"],
+            "strike_pattern_l": session_phys["strike_pattern_l"],
+            "strike_pattern_r": session_phys["strike_pattern_r"],
         },
     }
 
@@ -829,9 +810,12 @@ def twin_clinical_snapshot_png(states, dpi=140):
     def fmt(v, s=""):
         return f"{v:.2f}{s}" if isinstance(v, (int, float)) else "—"
 
+    sp = states.get("physics", {}).get("session", {})
     lines = [
         f"Steps {meta['steps']}   Cadence {meta['cadence_spm']:.0f} spm",
-        f"Shoe US {meta['shoe_us']:g}  ({meta['foot_len_mm']:.0f} mm)",
+        f"Mass {meta.get('body_mass_kg', '—')} kg  ·  stride {meta['stride_m']:.2f} m (assumed)",
+        f"Peak vGRF L/R  {sp.get('peak_grf_pct_bw_l', '—')}% / {sp.get('peak_grf_pct_bw_r', '—')}% BW",
+        f"Strike L/R  {meta.get('strike_pattern_l', '—')} / {meta.get('strike_pattern_r', '—')}",
         f"Stance L/R  {fmt(asym['stance_l_s'],'s')} / {fmt(asym['stance_r_s'],'s')}",
         f"Swing  L/R  {fmt(asym['swing_l_s'],'s')} / {fmt(asym['swing_r_s'],'s')}",
         f"Stance asym  {fmt(asym['stance_asym_pct'],'%')}",
@@ -846,7 +830,7 @@ def twin_clinical_snapshot_png(states, dpi=140):
     )
 
     fig.suptitle(
-        "GaitSense Digital Twin · measured FSR summary",
+        "GaitSense Biomechanical Twin · FSR plantar mechanics",
         color="#7eb8f7", fontsize=13, fontweight="bold", y=0.98,
     )
     buf = io.BytesIO()
@@ -897,6 +881,13 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
                   font-size:11px; font-variant-numeric:tabular-nums; }
   #hudAsym .k { color:#94a3b8; } #hudAsym .v { color:#e2e8f0; font-weight:600; }
   #hudAsym .hi { color:#fbbf24; }
+  #hudPhys { top:168px; left:12px; min-width:210px; pointer-events:none; }
+  #hudPhys .ttl { color:#34d399; font-weight:700; font-size:10px; letter-spacing:1.5px;
+                  margin-bottom:6px; }
+  #hudPhys .row { display:flex; justify-content:space-between; gap:10px; margin:3px 0;
+                  font-size:11px; font-variant-numeric:tabular-nums; }
+  #hudPhys .k { color:#94a3b8; } #hudPhys .v { color:#e2e8f0; font-weight:600; }
+  #hudPhys .sub { font-size:10px; color:#64748b; margin-top:4px; line-height:1.35; }
   #hudGait { left:12px; right:12px; bottom:72px; pointer-events:none; padding:8px 12px; }
   #gaitPhaseLbl { font-size:10px; color:#94a3b8; letter-spacing:1px; margin-bottom:4px; }
   #gaitBar { display:flex; height:8px; border-radius:4px; overflow:hidden; background:#0e1a2c; }
@@ -953,7 +944,17 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
     <div class="ph"><span class="dot" style="background:#fb923c"></span><b id="phR">--</b>
       <div class="bar"><i id="barR" style="background:#fb923c"></i></div></div>
   </div>
-  <div class="hudbox" id="hudTR">DIGITAL TWIN &middot; FSR REPLAY<span id="metaLine"></span></div>
+  <div class="hudbox" id="hudPhys">
+    <div class="ttl">PLANTAR MECHANICS</div>
+    <div class="row"><span class="k">vGRF L</span><span class="v" id="pGrfL">—</span></div>
+    <div class="row"><span class="k">vGRF R</span><span class="v" id="pGrfR">—</span></div>
+    <div class="row"><span class="k">Load rate L/R</span><span class="v" id="pRate">—</span></div>
+    <div class="row"><span class="k">CoP speed L/R</span><span class="v" id="pCopV">—</span></div>
+    <div class="row"><span class="k">Zone load L</span><span class="v" id="pZoneL">—</span></div>
+    <div class="row"><span class="k">Zone load R</span><span class="v" id="pZoneR">—</span></div>
+    <div class="sub" id="pStrike">—</div>
+  </div>
+  <div class="hudbox" id="hudTR">BIOMECHANICAL TWIN<span id="metaLine"></span></div>
   <div class="hudbox" id="hudAsym">
     <div class="ttl">ASYMMETRY · MEASURED</div>
     <div class="row"><span class="k">Stance L/R</span><span class="v" id="aSt">—</span></div>
@@ -996,22 +997,29 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
     </span>
     <label id="loopLbl"><input type="checkbox" id="chkLoop" checked/>loop</label>
   </div>
-  <div id="err">Could not load the 3D engine.<br/>An internet connection is needed
-    the first time (three.js CDN).</div>
+  <div id="err">Loading biomechanical twin viewer…<br/><span style="font-size:12px;color:#94a3b8">
+    Requires three.js from cdn.jsdelivr.net (first load only).</span></div>
 </div>
 <script id="twin-data" type="application/json">__DATA_JSON__</script>
 <script>
   setTimeout(function(){
     if(!window.__twinBooted){
-      document.getElementById('err').style.display='flex';
+      var err = document.getElementById('err');
+      err.style.display='flex';
+      if (window.__twinError) {
+        err.innerHTML = 'Twin viewer failed to start:<br/><span style="font-size:12px;color:#fecaca">' +
+          window.__twinError + '</span>';
+      }
     }
-  }, 5000);
+  }, 8000);
 </script>
 <script type="module">
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
-const DATA = JSON.parse(document.getElementById('twin-data').textContent);
+let DATA;
+try {
+  DATA = JSON.parse(document.getElementById('twin-data').textContent);
 const FPS = DATA.fps, N = DATA.n, DUR = DATA.dur;
 const D2R = Math.PI / 180;
 const ACCENT = { L: 0x34d399, R: 0xfb923c };
@@ -1339,13 +1347,39 @@ const ASYM = DATA.asymmetry || {};
 const ANOMS = DATA.anomalies || [];
 const PHASES = DATA.phase_labels || ['IC','LR','MS','TS','PSw','Sw'];
 const ZONES = DATA.zone_names || ['HEEL','MID','FORE','TOE'];
+const SESS_PHYS = (DATA.physics && DATA.physics.session) || {};
+const ZONE_LABELS = ['Heel','Mid','Fore','Toe'];
 
 function fmt(v, d=2) { return (v == null || Number.isNaN(v)) ? '—' : Number(v).toFixed(d); }
 
+function lerpPhys(footSide, key, i0, i1, a) {
+  const arr = (DATA[footSide].physics && DATA[footSide].physics[key]) || [];
+  return lerpArr(arr, i0, i1, a);
+}
+
+function zoneDominant(footSide, i0, i1, a) {
+  const zf = DATA[footSide].physics && DATA[footSide].physics.zone_force;
+  if (!zf || !zf.length) return '—';
+  const sums = [0, 0, 0, 0];
+  for (let z = 0; z < 4; z++) {
+    sums[z] = lerpArr(zf[z], i0, i1, a);
+  }
+  const mx = Math.max(...sums);
+  if (mx < 1) return '—';
+  return ZONE_LABELS[sums.indexOf(mx)];
+}
+
 el('metaLine').innerHTML =
   DATA.meta.steps + ' steps &middot; ' + DATA.meta.cadence_spm + ' spm &middot; ~' +
-  DATA.meta.speed_mps + ' m/s<br/>US ' + DATA.meta.shoe_us + ' · stride assumed ' +
-  DATA.meta.stride_m + ' m';
+  DATA.meta.speed_mps + ' m/s<br/>' +
+  (DATA.meta.body_mass_kg || '—') + ' kg &middot; strike L ' +
+  (DATA.meta.strike_pattern_l || SESS_PHYS.strike_pattern_l || '—') + ' / R ' +
+  (DATA.meta.strike_pattern_r || SESS_PHYS.strike_pattern_r || '—');
+el('pStrike').textContent =
+  'Peak vGRF ' + fmt(SESS_PHYS.peak_grf_pct_bw_l, 0) + '% / ' +
+  fmt(SESS_PHYS.peak_grf_pct_bw_r, 0) + '% BW · mean load rate ' +
+  fmt(SESS_PHYS.mean_loading_rate_l, 0) + ' / ' +
+  fmt(SESS_PHYS.mean_loading_rate_r, 0) + ' N/s';
 el('aSt').textContent = fmt(ASYM.stance_l_s, 2) + ' / ' + fmt(ASYM.stance_r_s, 2) + ' s';
 el('aSw').textContent = fmt(ASYM.swing_l_s, 2) + ' / ' + fmt(ASYM.swing_r_s, 2) + ' s';
 el('aStA').textContent = fmt(ASYM.stance_asym_pct, 1) + '%';
@@ -1464,7 +1498,8 @@ function apply(T) {
       const cpx = lerpArr(d.cx, i0, i1, a), cpy = lerpArr(d.cy, i0, i1, a);
       F.cop.position.set(cpx, 4, -cpy);
       F.cop.getWorldPosition(tmpV);
-      const g = Math.min(lerpArr(DATA.grf[side], i0, i1, a) / DATA.grfmax, 1);
+      const gPct = lerpPhys(side, 'grf_pct_bw', i0, i1, a);
+      const g = Math.min(gPct / 120.0, 1);
       F.arrow.visible = true;
       F.arrow.position.set(tmpV.x, 2, tmpV.z);
       F.arrow.setLength(12 + 170 * g, 22, 10);
@@ -1479,8 +1514,24 @@ function apply(T) {
     phEl.textContent = stance ? ('STANCE·' + zname) : 'SWING';
     phEl.style.color = stance ? '#e2e8f0' : '#64748b';
     barEl.style.width =
-      (Math.min(lerpArr(DATA.grf[side], i0, i1, a) / DATA.grfmax, 1) * 100) + '%';
+      (Math.min(lerpPhys(side, 'grf_pct_bw', i0, i1, a) / 120.0, 1) * 100) + '%';
   }
+
+  // Plantar mechanics HUD
+  const grfLn = lerpPhys('L', 'grf_n', i0, i1, a);
+  const grfRn = lerpPhys('R', 'grf_n', i0, i1, a);
+  const grfLp = lerpPhys('L', 'grf_pct_bw', i0, i1, a);
+  const grfRp = lerpPhys('R', 'grf_pct_bw', i0, i1, a);
+  el('pGrfL').textContent = fmt(grfLn, 0) + ' N · ' + fmt(grfLp, 0) + '% BW';
+  el('pGrfR').textContent = fmt(grfRn, 0) + ' N · ' + fmt(grfRp, 0) + '% BW';
+  el('pRate').textContent =
+    fmt(lerpPhys('L', 'grf_rate', i0, i1, a), 0) + ' / ' +
+    fmt(lerpPhys('R', 'grf_rate', i0, i1, a), 0) + ' N/s';
+  el('pCopV').textContent =
+    fmt(lerpPhys('L', 'cop_speed', i0, i1, a), 0) + ' / ' +
+    fmt(lerpPhys('R', 'cop_speed', i0, i1, a), 0) + ' mm/s';
+  el('pZoneL').textContent = zoneDominant('L', i0, i1, a);
+  el('pZoneR').textContent = zoneDominant('R', i0, i1, a);
 
   // Gait-cycle phase bar
   document.querySelectorAll('#gaitBar span').forEach((sp, idx) => {
@@ -1586,14 +1637,45 @@ apply(0);
 window.__twinBooted = true;
 document.getElementById('err').style.display = 'none';
 requestAnimationFrame(tick);
+
+} catch (bootErr) {
+  window.__twinError = bootErr.message || String(bootErr);
+  const errEl = document.getElementById('err');
+  errEl.style.display = 'flex';
+  errEl.innerHTML = 'Twin viewer failed to start:<br/><span style="font-size:12px;color:#fecaca">' +
+    window.__twinError + '</span><br/><span style="font-size:11px;color:#94a3b8">' +
+    'If this mentions import or fetch, check that cdn.jsdelivr.net is reachable.</span>';
+  console.error(bootErr);
+}
 </script>
 </body>
 </html>
 """
 
 
+def _json_safe(obj):
+    """Recursively replace NaN/Inf so JSON.parse works in the browser."""
+    if isinstance(obj, dict):
+        return {k: _json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_json_safe(v) for v in obj]
+    if isinstance(obj, np.ndarray):
+        return _json_safe(obj.tolist())
+    if isinstance(obj, (np.integer,)):
+        return int(obj)
+    if isinstance(obj, (np.floating, float)):
+        v = float(obj)
+        if not math.isfinite(v):
+            return None
+        return v
+    if isinstance(obj, (np.bool_, bool)):
+        return bool(obj)
+    return obj
+
+
 def build_twin_html(states, height_px=640):
-    data_json = json.dumps(states, separators=(",", ":")).replace("</", "<\\/")
+    safe = _json_safe(states)
+    data_json = json.dumps(safe, separators=(",", ":"), allow_nan=False).replace("</", "<\\/")
     return (
         _HTML_TEMPLATE
         .replace("__HEIGHT_PX__", str(int(height_px)))
@@ -1611,6 +1693,7 @@ def render_digital_twin_section(
     height=720,
     stride_m=DEFAULT_STRIDE_M,
     shoe_us=None,
+    body_mass_kg=DEFAULT_BODY_MASS_KG,
     show_header=True,
 ):
     """
@@ -1627,14 +1710,24 @@ def render_digital_twin_section(
             unsafe_allow_html=True,
         )
 
-    c_shoe, c_stride, _ = st.columns([1, 1, 2])
+    c_shoe, c_mass, c_stride, _ = st.columns([1, 1, 1, 1])
     with c_shoe:
         shoe_val = st.select_slider(
             "Shoe size (US men)",
             options=[5, 5.5, 6, 6.5, 7, 7.5, 8, 8.5, 9, 9.5, 10, 10.5, 11, 11.5, 12, 13],
             value=float(shoe_us) if shoe_us is not None else DEFAULT_SHOE_US,
             key=f"{key_prefix}_shoe",
-            help="Scales the 3D foot mesh and sensor layout to foot length.",
+            help="Scales foot geometry and sensor layout to foot length.",
+        )
+    with c_mass:
+        mass_val = st.number_input(
+            "Body mass (kg)",
+            min_value=35.0,
+            max_value=150.0,
+            value=float(body_mass_kg),
+            step=1.0,
+            key=f"{key_prefix}_mass",
+            help="Calibrates FSR units to Newtons via body-weight constraint.",
         )
     with c_stride:
         stride_val = st.number_input(
@@ -1648,7 +1741,9 @@ def render_digital_twin_section(
         )
 
     try:
-        states = reconstruct_walk(df, stride_m=stride_val, shoe_us=shoe_val)
+        states = reconstruct_walk(
+            df, stride_m=stride_val, shoe_us=shoe_val, body_mass_kg=mass_val,
+        )
     except TwinError as e:
         st.info(f"Digital twin unavailable for this recording: {e}")
         return None
@@ -1668,12 +1763,14 @@ def render_digital_twin_section(
     m = states["meta"]
     a = states["asymmetry"]
     stab = states.get("stability", {})
-    c1, c2, c3, c4, c5 = st.columns(5)
+    sp = states.get("physics", {}).get("session", {})
+    c1, c2, c3, c4, c5, c6 = st.columns(6)
     c1.metric("Steps", m["steps"])
-    c2.metric("Cadence", f"{m['cadence_spm']:.0f} spm")
-    c3.metric("Gait Stability Index", stab.get("index", "—"))
-    c4.metric("Step-time CV", f"{a['step_time_cv_pct']:.1f}%")
-    c5.metric("Anomalies", m.get("n_anomalies", 0))
+    c2.metric("Peak vGRF L", f"{sp.get('peak_grf_pct_bw_l', m.get('peak_grf_pct_bw_l', '—'))}% BW")
+    c3.metric("Peak vGRF R", f"{sp.get('peak_grf_pct_bw_r', m.get('peak_grf_pct_bw_r', '—'))}% BW")
+    c4.metric("Strike L / R", f"{m.get('strike_pattern_l', '—')} / {m.get('strike_pattern_r', '—')}")
+    c5.metric("Gait Stability Index", stab.get("index", "—"))
+    c6.metric("Anomalies", m.get("n_anomalies", 0))
 
     components.html(build_twin_html(states, height_px=height), height=height + 8)
 
@@ -1704,9 +1801,10 @@ def render_digital_twin_section(
     for w in m["warnings"]:
         st.caption(f"Note: {w}.")
     st.caption(
-        "Foot-to-ankle twin from 8-FSR arrays: stance/swing, cadence, pressure heatmap, "
-        "CoP, gait-cycle phases, anomaly flags, and Gait Stability Index from measured "
-        f"variability. Stride assumed at {m['stride_m']:.2f} m."
+        "Physics-aware foot-to-ankle twin: FSR forces calibrated to Newtons, vertical GRF "
+        "and loading rate, CoP kinematics, anatomical zone load transfer, rocker-constrained "
+        "ankle kinematics, gait-phase detection, and foot-strike classification. "
+        f"Body mass {m.get('body_mass_kg', '—')} kg · stride assumed {m['stride_m']:.2f} m."
     )
     return states
 
@@ -1719,12 +1817,15 @@ def twin_fields_for_session(states):
         "twin_asymmetry": states.get("asymmetry"),
         "twin_stability": states.get("stability"),
         "twin_anomalies": states.get("anomalies"),
+        "twin_physics": states.get("physics"),
         "twin_meta": {
             k: states["meta"][k]
             for k in (
                 "steps", "cadence_spm", "speed_mps", "stride_m", "duration_s",
                 "shoe_us", "foot_len_mm", "stances_l", "stances_r",
-                "stability_index", "n_anomalies",
+                "stability_index", "n_anomalies", "body_mass_kg",
+                "peak_grf_pct_bw_l", "peak_grf_pct_bw_r",
+                "strike_pattern_l", "strike_pattern_r",
             )
             if k in states.get("meta", {})
         },
