@@ -194,25 +194,35 @@ The Streamlit app parses both continuous (`8 values`) and LP burst (`seq + 8 val
 
 Every analyzed walk (uploaded file, live collection, or low-power capture) renders a
 3D digital twin of both feet up to the ankle (`digital_twin.py`), replayed over the
-full walk duration with play/pause, scrubbing, playback speed, and camera presets
-(Follow / Side / Top / Free).
+full walk duration with play/pause, scrubbing, playback speed, step jump buttons,
+gait-event ticks on the scrub bar, camera presets, and a live asymmetry panel.
+
+Viewer polish (all driven by measured FSR data):
+- Continuous sole pressure heatmap (IDW interpolation across the 8 sensors)
+- Heel-strike / toe-off ticks + step counter / prev-next step
+- Live L/R stance & swing times, bilateral asymmetry %, and step-time CV
+  (Hausdorff / PhysioNet gaitpdb variability metric)
+- COP butterfly diagram on the ground plane
+- Shoe-size (US men) control that scales the foot mesh and sensor layout
+- Clinical twin snapshot (PNG) downloadable and embedded in the daily PDF report
+  when the session is saved
 
 What is measured vs. inferred (FSR-only sensing):
 
-- **Measured**: stance/swing timing, cadence, per-sensor loading (color-coded discs),
-  per-foot COP (weighted-mean of the 8 sensor coordinates) with ground trail, and
-  relative vertical GRF (arrow at the COP).
+- **Measured**: stance/swing timing, cadence, per-sensor loading (heatmap),
+  per-foot COP with ground trail, relative vertical GRF, asymmetry, step-time CV.
 - **Inferred from pressure distribution**: sagittal foot pitch via the heel-rocker /
-  foot-flat / forefoot-rocker model (heel-dominant load = toe-up landing,
-  forefoot-dominant load = heel rise), and inversion/eversion from the
+  foot-flat / forefoot-rocker model, and inversion/eversion from the
   medial-lateral load imbalance.
-- **Assumed**: swing-phase trajectory (minimum-jerk interpolation between toe-off and
-  the next heel strike) and stride length (default 1.20 m), since plantar FSRs cannot
-  observe the foot in the air. Assumed quantities are labeled in the UI.
+- **Assumed**: swing-phase trajectory (minimum-jerk interpolation) and stride length
+  (default 1.20 m, overridable in the UI). Assumed quantities are labeled in the UI.
 
-The viewer is a self-contained Three.js component (loaded from CDN, so an internet
-connection is needed the first time) and plays back the entire walk client-side at
-50 Hz, so a full 2-minute walk replays smoothly.
+The PhysioNet [Gait in Parkinson's Disease](https://physionet.org/content/gaitpdb/1.0.0/)
+dataset (Hausdorff; 8 sensors/foot @ 100 Hz, ~2 min walks) uses the same modality and
+is a good offline source for twin validation.
+
+The viewer is a self-contained Three.js component (CDN) and plays back the entire walk
+client-side at 50 Hz.
 
 ---
 

@@ -17,7 +17,7 @@ from scipy.interpolate import interp1d
 from scipy.signal import butter, sosfiltfilt
 from MONGODBGET import get_database
 from copscratch import calculate_COP, COP_features_foot, double_support #copscratch file with COP and double support functions, saved in dir
-from digital_twin import render_digital_twin_section #FSR-driven 3D foot/ankle digital twin replay
+from digital_twin import render_digital_twin_section, twin_fields_for_session #FSR-driven 3D foot/ankle digital twin replay
 import datetime
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -768,7 +768,7 @@ def generate_day_pdf(patient_doc, sessions_on_date, date):
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
     from reportlab.lib.units import mm
     from reportlab.platypus import (
-        SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable, KeepTogether
+        SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable, KeepTogether, Image
     )
 
     buf = io.BytesIO()
@@ -953,7 +953,73 @@ def generate_day_pdf(patient_doc, sessions_on_date, date):
             ("LINEBELOW",    (0,0), (-1,0),  0.4, LIGHT_GREY),
         ]))
         walk_elems.append(metrics_table)
-        walk_elems.append(Spacer(1, 5*mm))
+        walk_elems.append(Spacer(1, 3*mm))
+
+        # Twin asymmetry metrics (measured from FSR stance/swing timing)
+        twin_asym = session.get("twin_asymmetry") or {}
+        twin_meta = session.get("twin_meta") or {}
+        if twin_asym:
+            twin_headers = [
+                Paragraph("Steps", label_sty),
+                Paragraph("Cadence", label_sty),
+                Paragraph("Stance L/R", label_sty),
+                Paragraph("Swing L/R", label_sty),
+                Paragraph("Stance Asym", label_sty),
+                Paragraph("Swing Asym", label_sty),
+                Paragraph("Step-time CV", label_sty),
+            ]
+            def _ta(key, sfx=""):
+                v = twin_asym.get(key)
+                if v is None:
+                    return Paragraph("N/A", value_sty)
+                try:
+                    return Paragraph(f"{float(v):.2f}{sfx}", value_sty)
+                except Exception:
+                    return Paragraph("N/A", value_sty)
+            st_lr = "N/A"
+            if twin_asym.get("stance_l_s") is not None and twin_asym.get("stance_r_s") is not None:
+                st_lr = f"{float(twin_asym['stance_l_s']):.2f}/{float(twin_asym['stance_r_s']):.2f}"
+            sw_lr = "N/A"
+            if twin_asym.get("swing_l_s") is not None and twin_asym.get("swing_r_s") is not None:
+                sw_lr = f"{float(twin_asym['swing_l_s']):.2f}/{float(twin_asym['swing_r_s']):.2f}"
+            twin_values = [
+                Paragraph(str(twin_meta.get("steps", twin_asym.get("n_steps", "N/A"))), value_sty),
+                Paragraph(
+                    f"{float(twin_meta['cadence_spm']):.0f}" if twin_meta.get("cadence_spm") is not None else "N/A",
+                    value_sty,
+                ),
+                Paragraph(st_lr, value_sty),
+                Paragraph(sw_lr, value_sty),
+                _ta("stance_asym_pct", "%"),
+                _ta("swing_asym_pct", "%"),
+                _ta("step_time_cv_pct", "%"),
+            ]
+            twin_table = Table([twin_headers, twin_values], colWidths=[W/7]*7)
+            twin_table.setStyle(TableStyle([
+                ("BACKGROUND",   (0,0), (-1,0), colors.HexColor("#e8f0fe")),
+                ("ALIGN",        (0,0), (-1,-1), "CENTER"),
+                ("VALIGN",       (0,0), (-1,-1), "MIDDLE"),
+                ("TOPPADDING",   (0,0), (-1,-1), 3),
+                ("BOTTOMPADDING",(0,0), (-1,-1), 3),
+                ("BOX",          (0,0), (-1,-1), 0.4, LIGHT_GREY),
+                ("INNERGRID",    (0,0), (-1,-1), 0.3, colors.HexColor("#e5e7eb")),
+            ]))
+            walk_elems.append(Paragraph("Digital Twin · measured timing", heading_sty))
+            walk_elems.append(twin_table)
+            walk_elems.append(Spacer(1, 2*mm))
+
+        snap_b64 = session.get("twin_snapshot_b64")
+        if snap_b64:
+            try:
+                import base64 as _b64
+                snap_bytes = _b64.b64decode(snap_b64)
+                snap_img = Image(io.BytesIO(snap_bytes), width=W, height=W * 0.48)
+                walk_elems.append(snap_img)
+                walk_elems.append(Spacer(1, 2*mm))
+            except Exception:
+                pass
+
+        walk_elems.append(Spacer(1, 3*mm))
 
         story.append(KeepTogether(walk_elems))
 
@@ -1706,7 +1772,9 @@ with tab1:
         else:
             st.info("Not enough gait cycles detected to plot force vs cycle phase.")
         st.markdown("---")
-        render_digital_twin_section(df, key_prefix="tab1_twin")
+        twin_states = render_digital_twin_section(df, key_prefix="tab1_twin")
+        if twin_states:
+            results.update(twin_fields_for_session(twin_states))
         st.markdown("---")
         render_results_section(results)
         st.markdown("---")
@@ -2130,10 +2198,12 @@ with tab2:
             st.info("Not enough gait cycles detected to plot force vs cycle phase.")
 
         st.markdown("---")
-        render_digital_twin_section(df_cop, key_prefix="tab2_twin")
+        twin_states = render_digital_twin_section(df_cop, key_prefix="tab2_twin")
 
         with st.spinner("Running ML inference..."):
             results = run_pd_inference(df_cop)
+        if twin_states:
+            results.update(twin_fields_for_session(twin_states))
 
         st.markdown("---")
         render_results_section(results)
@@ -2533,10 +2603,12 @@ with tab4:
             st.info("Not enough gait cycles detected to plot force vs cycle phase.")
 
         st.markdown("---")
-        render_digital_twin_section(df_cop, key_prefix="pwr_twin")
+        twin_states = render_digital_twin_section(df_cop, key_prefix="pwr_twin")
 
         with st.spinner("Running ML inference…"):
             results = run_pd_inference(df_cop)
+        if twin_states:
+            results.update(twin_fields_for_session(twin_states))
 
         st.markdown("---")
         render_results_section(results)
