@@ -1033,6 +1033,7 @@ renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.45;
+renderer.sortObjects = true;
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x121820);
@@ -1065,9 +1066,12 @@ rig.add(sun); rig.add(sun.target);
 const fill = new THREE.DirectionalLight(0x9ec5ff, 1.15);
 fill.position.set(-420, 380, -180);
 rig.add(fill);
-const rim = new THREE.DirectionalLight(0x7dd3fc, 0.85);
-rim.position.set(80, 220, -520);
+const rim = new THREE.DirectionalLight(0xffd6b8, 0.65);
+rim.position.set(120, 180, -420);
 rig.add(rim);
+const bounce = new THREE.DirectionalLight(0xa8c4ff, 0.45);
+bounce.position.set(-200, 80, 280);
+rig.add(bounce);
 const accentLight = new THREE.PointLight(0x60a5fa, 1.1, 2800);
 accentLight.position.set(-280, 300, -160);
 rig.add(accentLight);
@@ -1089,37 +1093,156 @@ function smoothstepf(a, b, x) {
   return t * t * (3 - 2 * t);
 }
 
-function buildFootGeometry(mirror, scale) {
-  const s = scale || 1;
+// Sole footprint for FSR heatmap — decoupled from visual shell.
+const HM_HALF_W = () => FOOT_LEN * 0.21;
+const HM_HALF_H = () => FOOT_LEN * 0.51;
+const HM_PLANE_Y = 2.8;
+
+function footShellMaterial(accentHex) {
+  return new THREE.MeshPhysicalMaterial({
+    color: 0x7eb8f7,
+    transparent: true,
+    opacity: 0.24,
+    roughness: 0.38,
+    metalness: 0.06,
+    clearcoat: 0.55,
+    clearcoatRoughness: 0.35,
+    transmission: 0.12,
+    thickness: 6,
+    ior: 1.38,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    emissive: accentHex,
+    emissiveIntensity: 0.12,
+  });
+}
+
+/**
+ * Smooth insole-shaped shell (single mesh — no floating spheres / fins).
+ * Built in mm: Y up, heel at +Z, toes at −Z (matches FSR sensor frame).
+ */
+function buildFootShellGeometry(mirror, footLen) {
+  const s = footLen / 260;
+  const mx = mirror ? -1 : 1;
   const raw = [
-    [0, -140], [34, -131], [45, -102], [47, -62], [44, -24], [46, 22],
-    [49, 62], [45, 97], [31, 126], [13, 139], [0, 141], [-15, 137],
-    [-31, 124], [-40, 96], [-42, 64], [-35, 28], [-30, -8], [-34, -54],
-    [-42, -96], [-35, -126]
+    [0, -122], [20, -116], [36, -98], [44, -72], [46, -38], [47, 0],
+    [48, 38], [46, 74], [40, 104], [26, 124], [8, 134], [0, 136],
+    [-8, 134], [-26, 124], [-40, 104], [-46, 74], [-48, 38], [-47, 0],
+    [-46, -38], [-44, -72], [-36, -98], [-20, -116],
   ];
-  let pts = raw.map(p => new THREE.Vector2(mirror ? -p[0]*s : p[0]*s, p[1]*s));
-  if (mirror) pts = pts.reverse();
+  const pts = raw.map(p => new THREE.Vector2(p[0] * s * mx, p[1] * s));
   const shape = new THREE.Shape();
   shape.moveTo(pts[0].x, pts[0].y);
-  shape.splineThru(pts.slice(1));
+  for (let i = 1; i < pts.length; i++) shape.lineTo(pts[i].x, pts[i].y);
   shape.closePath();
+
   const geo = new THREE.ExtrudeGeometry(shape, {
-    depth: 44 * s, bevelEnabled: true, bevelThickness: 8 * s, bevelSize: 7 * s,
-    bevelSegments: 3, curveSegments: 8, steps: 1
+    depth: 34 * s,
+    bevelEnabled: true,
+    bevelThickness: 9 * s,
+    bevelSize: 7 * s,
+    bevelSegments: 4,
+    curveSegments: 14,
+    steps: 1,
   });
-  geo.translate(0, 0, 8 * s);
+  geo.translate(0, 0, 6 * s);
+
   const pos = geo.attributes.position;
+  const halfAp = 136 * s;
   for (let i = 0; i < pos.count; i++) {
     let x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-    const hz = Math.min(Math.max(z / (60 * s), 0), 1);
-    x *= 1 - 0.34 * hz * hz;
-    y = -24*s + (y + 24*s) * (1 - 0.22 * hz * hz);
-    z *= 1 - 0.55 * smoothstepf(30*s, 135*s, y);
+    const ap = y / halfAp;
+    const hz = Math.min(Math.max(z / (52 * s), 0), 1);
+    x *= 1 - 0.32 * hz * hz;
+    const toeTaper = smoothstepf(0.45, 0.98, Math.abs(ap));
+    y = y * (1 - 0.18 * hz * hz * toeTaper);
+    z *= 1 - 0.42 * smoothstepf(0.25, 0.95, Math.abs(ap)) * hz;
+    if (hz > 0.55 && mx * x > 8 * s) {
+      const arch = Math.exp(-Math.pow((ap + 0.05) / 0.38, 2));
+      z += 5.5 * s * arch * Math.min(mx * x / (38 * s), 1);
+    }
+    if (hz < 0.2 && ap < -0.42) {
+      z -= 2.5 * s * smoothstepf(-1, -0.42, ap);
+    }
     pos.setXYZ(i, x, y, z);
   }
   geo.computeVertexNormals();
   geo.rotateX(-Math.PI / 2);
   return geo;
+}
+
+function buildAnkleCuff(mirror, footLen, mat) {
+  const mx = mirror ? -1 : 1;
+  const s = footLen / 260;
+  const cuff = new THREE.Mesh(
+    new THREE.TorusGeometry(22 * s, 4 * s, 10, 28).rotateX(Math.PI / 2),
+    mat
+  );
+  cuff.position.set(4 * mx * s, 30 * s, footLen * 0.34);
+  return cuff;
+}
+
+function buildSensorPads(side, accent) {
+  const sensors = DATA.sensors[side];
+  const group = new THREE.Group();
+  const markers = [];
+  const ringGeo = new THREE.CylinderGeometry(10, 10, 2.5, 18);
+  for (let i = 0; i < 8; i++) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: accent,
+      transparent: true,
+      opacity: 0.55,
+      depthWrite: false,
+    });
+    const pad = new THREE.Mesh(ringGeo, mat);
+    pad.rotation.x = Math.PI / 2;
+    pad.position.set(sensors[i][0], HM_PLANE_Y + 1.8, -sensors[i][1]);
+    pad.renderOrder = 12;
+    const core = new THREE.Mesh(
+      new THREE.SphereGeometry(4.5, 12, 10),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9 })
+    );
+    core.position.y = 1.2;
+    pad.add(core);
+    group.add(pad);
+    markers.push({ pad, mat, core });
+  }
+  return { group, markers };
+}
+
+function updateSensorPads(markers, forces, fmax) {
+  for (let i = 0; i < 8; i++) {
+    const f = forces[i] || 0;
+    const t = Math.min(f / fmax, 1);
+    const col = heatColor(t);
+    markers[i].mat.color.copy(col);
+    markers[i].mat.opacity = 0.35 + t * 0.6;
+    markers[i].pad.scale.set(0.85 + t * 0.5, 1, 0.85 + t * 0.5);
+    markers[i].core.material.opacity = 0.4 + t * 0.55;
+    markers[i].core.scale.setScalar(0.7 + t * 0.9);
+  }
+}
+
+function buildFootVisual(side, footLen) {
+  const isL = side === 'L';
+  const accent = ACCENT[side];
+  const group = new THREE.Group();
+  const shellMat = footShellMaterial(accent);
+  const geo = buildFootShellGeometry(isL, footLen);
+  const shell = new THREE.Mesh(geo, shellMat);
+  shell.renderOrder = 3;
+  group.add(shell);
+  const edges = new THREE.LineSegments(
+    new THREE.EdgesGeometry(geo, 18),
+    new THREE.LineBasicMaterial({
+      color: accent, transparent: true, opacity: 0.22, depthWrite: false,
+    })
+  );
+  edges.renderOrder = 4;
+  group.add(edges);
+  group.add(buildAnkleCuff(isL, footLen, shellMat));
+  group.position.y = 8;
+  return group;
 }
 
 function heatColor(t) {
@@ -1145,19 +1268,19 @@ function makeHeatmap(side) {
   const plane = new THREE.Mesh(
     new THREE.PlaneGeometry(sx, sy).rotateX(-Math.PI / 2),
     new THREE.MeshBasicMaterial({
-      map: tex, transparent: true, opacity: 0.88, depthWrite: false,
-      side: THREE.DoubleSide
+      map: tex, transparent: true, opacity: 0.95, depthWrite: false,
+      side: THREE.DoubleSide,
     })
   );
-  plane.position.y = 2.4;
-  plane.renderOrder = 4;
+  plane.position.y = HM_PLANE_Y;
+  plane.renderOrder = 6;
   return { plane, cnv, ctx, img, W, H, tex, sensors: DATA.sensors[side] };
 }
 
 function updateHeatmap(hm, forces, fmax) {
   const { img, W, H, sensors, ctx, tex } = hm;
   const data = img.data;
-  const halfW = FOOT_LEN * 0.21, halfH = FOOT_LEN * 0.51;
+  const halfW = HM_HALF_W(), halfH = HM_HALF_H();
   for (let j = 0; j < H; j++) {
     const y = ((j + 0.5) / H - 0.5) * 2 * halfH; // AP
     for (let i = 0; i < W; i++) {
@@ -1191,7 +1314,6 @@ function updateHeatmap(hm, forces, fmax) {
 const feet = {};
 const trails = {};
 const tmpV = new THREE.Vector3();
-const meshScale = FOOT_LEN / 260;
 
 function buildFoot(side) {
   const isL = side === 'L';
@@ -1201,52 +1323,28 @@ function buildFoot(side) {
   const rollG = new THREE.Group();
   const pivotG = new THREE.Group();
   const meshG = new THREE.Group();
+  const soleAnchor = new THREE.Group();
   root.add(yawG); yawG.add(rollG); rollG.add(pivotG); pivotG.add(meshG);
   yawG.rotation.y = DATA.yaw[side] * D2R;
 
-  const geo = buildFootGeometry(isL, meshScale);
-  const mat = new THREE.MeshStandardMaterial({
-    color: 0x2e63c9, metalness: 0.18, roughness: 0.34, transparent: true,
-    opacity: 0.32, side: THREE.DoubleSide, emissive: 0x0a1e3f,
-    emissiveIntensity: 0.5, depthWrite: false
-  });
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.castShadow = true;
-  mesh.renderOrder = 2;
-  meshG.add(mesh);
-  const edges = new THREE.LineSegments(
-    new THREE.EdgesGeometry(geo, 26),
-    new THREE.LineBasicMaterial({ color: 0x60a5fa, transparent: true, opacity: 0.28 })
-  );
-  edges.renderOrder = 3;
-  meshG.add(edges);
-
-  const ankle = new THREE.Mesh(
-    new THREE.CylinderGeometry(23 * meshScale, 28 * meshScale, 92 * meshScale, 20), mat.clone()
-  );
-  ankle.position.set(0, 86 * meshScale, 52 * meshScale);
-  ankle.rotation.x = -0.1;
-  ankle.castShadow = true;
-  ankle.renderOrder = 2;
-  meshG.add(ankle);
-  const cuff = new THREE.Mesh(
-    new THREE.TorusGeometry(27 * meshScale, 3 * meshScale, 10, 26).rotateX(Math.PI / 2),
-    new THREE.MeshBasicMaterial({ color: color, transparent: true, opacity: 0.85 })
-  );
-  cuff.position.set(0, 128 * meshScale, 48 * meshScale);
-  cuff.renderOrder = 3;
-  meshG.add(cuff);
+  const footVisual = buildFootVisual(isL, FOOT_LEN);
+  meshG.add(footVisual);
 
   const hm = makeHeatmap(side);
-  meshG.add(hm.plane);
+  soleAnchor.add(hm.plane);
+
+  const sensorPads = buildSensorPads(side, color);
+  soleAnchor.add(sensorPads.group);
+
+  meshG.add(soleAnchor);
 
   const cop = new THREE.Mesh(
-    new THREE.SphereGeometry(7 * meshScale, 16, 12),
+    new THREE.SphereGeometry(6, 16, 12),
     new THREE.MeshBasicMaterial({ color: color })
   );
-  cop.position.y = 5;
-  cop.renderOrder = 5;
-  meshG.add(cop);
+  cop.position.y = HM_PLANE_Y + 2;
+  cop.renderOrder = 10;
+  soleAnchor.add(cop);
 
   const arrow = new THREE.ArrowHelper(
     new THREE.Vector3(0, 1, 0), new THREE.Vector3(), 100, color, 24, 11
@@ -1254,7 +1352,10 @@ function buildFoot(side) {
   scene.add(arrow);
 
   scene.add(root);
-  feet[side] = { root, rollG, pivotG, meshG, hm, mesh, cop, arrow, d: DATA[side] };
+  feet[side] = {
+    root, rollG, pivotG, meshG, soleAnchor, hm, cop, arrow,
+    sensorMarkers: sensorPads.markers, d: DATA[side],
+  };
 
   const MAXP = 600;
   const tgeo = new THREE.BufferGeometry();
@@ -1489,6 +1590,7 @@ function apply(T) {
       const forces = [];
       for (let s = 0; s < 8; s++) forces.push(lerpArr(d.f[s], i0, i1, a));
       updateHeatmap(F.hm, forces, DATA.fmax);
+      updateSensorPads(F.sensorMarkers, forces, DATA.fmax);
       F.hm.plane.visible = stance || forces.some(v => v > 1);
     }
 

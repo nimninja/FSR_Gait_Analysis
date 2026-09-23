@@ -481,6 +481,7 @@ def collect_live_gait_data(
 
     data = []
     cop_x, cop_y, velocities = [], [], [0]
+    chart_buf = []  # rolling force-sum points for live chart (Streamlit >=1.30 dropped add_rows)
     
     last_sample_time = None
     last_force_update = 0.0
@@ -591,10 +592,15 @@ def collect_live_gait_data(
                 live_time.markdown(f"### ⏱ **{t_perf:.1f}s** / {duration}s")
             
             if live_chart is not None:
-                new_entry = pd.DataFrame(
-                    {"Time": [t_csv], "Sum Left": [sum_left], "Sum Right": [sum_right]}
-                ).set_index("Time")
-                live_chart.add_rows(new_entry)
+                chart_buf.append(
+                    {"Time": t_csv, "Sum Left": sum_left, "Sum Right": sum_right}
+                )
+                if len(chart_buf) > 300:
+                    chart_buf = chart_buf[-300:]
+                live_chart.line_chart(
+                    pd.DataFrame(chart_buf).set_index("Time"),
+                    use_container_width=True,
+                )
 
             if live_left is not None and live_right is not None:
                 left_cols = [[f"L{i+1}", f"{fl[i]:.1f}"] for i in range(8)]
@@ -2009,10 +2015,7 @@ with tab2:
             live_time = live_container.empty()
             st.markdown("")
             st.markdown("**Force Sum**")
-            live_chart = st.line_chart(
-                pd.DataFrame(columns=["Sum Left", "Sum Right"]),
-                use_container_width=True,
-            )
+            live_chart = st.empty()
             st.markdown("")
             table_col1, table_col2 = live_container.columns(2)
             with table_col1:
@@ -2431,10 +2434,7 @@ with tab4:
             live_progress = pwr_container.progress(0)
             live_time     = pwr_container.empty()
             st.markdown("**Force Sum**")
-            live_chart = st.line_chart(
-                pd.DataFrame(columns=["Sum Left", "Sum Right"]),
-                use_container_width=True,
-            )
+            live_chart = st.empty()
             table_col1, table_col2 = pwr_container.columns(2)
             with table_col1:
                 st.markdown("**Left Foot Forces**")
