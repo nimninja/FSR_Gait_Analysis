@@ -3,7 +3,7 @@ from pymongo import MongoClient
 
 def get_database():
     # Provide the mongodb atlas url to connect python to mongodb using pymongo
-    CONNECTION_STRING = "mongodb+srv://nimayshah1118_db_user:OHRuIiuvkAtVPR5C@patient-data.dxorlsh.mongodb.net/?appName=Patient-Data"
+    CONNECTION_STRING = "mongodb+srv://nimayshah1118_db_user:nimninja18@patient-data.dxorlsh.mongodb.net/?appName=Patient-Data"
 
     # Create a connection using MongoClient. You can import MongoClient or use pymongo.MongoClient
     client = MongoClient(CONNECTION_STRING)
@@ -17,4 +17,3 @@ if __name__ == "__main__":
     # Get the database
     dbname = get_database()
     print(dbname)
-
